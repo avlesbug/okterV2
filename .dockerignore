@@ -1,0 +1,22 @@
+.git/
+.gitignore
+.DS_Store
+README.md
+spikes/
+
+# Python local artifacts & secrets
+backend/.venv/
+backend/__pycache__/
+backend/.pytest_cache/
+backend/*.db*
+backend/*.sqlite*
+backend/.env*
+**/*.pyc
+
+# Frontend build artifacts & local deps
+frontend/node_modules/
+frontend/dist/
+
+# Garmin local tokens & FIT test files
+**/.garmin_tokens/
+**/*.fit

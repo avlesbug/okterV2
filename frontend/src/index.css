@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+/* Økter Theme:
+ * - Matte Charcoal surfaces matching the app icon (#161618 canvas / #212124 cards)
+ * - Classic Emerald Green primary UI (buttons, active states, completed sets)
+ * - Icon Coral-Orange (#ff603f) & Warm Apricot (#f8a664) used sparingly as warm accents
+ */
+@theme {
+  /* Warm Matte Charcoal neutrals matching the icon */
+  --color-zinc-50: #f9f9fa;
+  --color-zinc-100: #f4f4f6;
+  --color-zinc-200: #e6e6ea;
+  --color-zinc-300: #cdcdd4;
+  --color-zinc-400: #a3a3ac;
+  --color-zinc-500: #7c7c85;
+  --color-zinc-600: #5c5c64;
+  --color-zinc-700: #424248;
+  --color-zinc-800: #2f2f33;
+  --color-zinc-900: #212124;
+  --color-zinc-950: #161618;
+
+  /* Icon Coral-Orange & Apricot accent tokens */
+  --color-brand-orange: #ff603f;
+  --color-brand-orange-deep: #d84d33;
+  --color-brand-apricot: #f8a664;
+
+  /* Warm Apricot for amber (warmups, highlights, alerts) */
+  --color-amber-200: #fde0c8;
+  --color-amber-300: #fccaa2;
+  --color-amber-400: #fab67f;
+  --color-amber-500: #f8a664;
+  --color-amber-600: #d9833f;
+}
+
+@layer base {
+  html,
+  body {
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
+/* Numeric tabular alignment for weights, reps, timers */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hide browser number spinners since we provide custom +/- steppers */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
