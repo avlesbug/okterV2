@@ -209,6 +209,9 @@ class WorkoutSchedule(Base):
     weekdays_json: Mapped[list[int] | None] = mapped_column(JSON, nullable=True)  # 0=Mon .. 6=Sun
     interval_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     day_of_month: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 1..31
+    sync_to_garmin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Map of "YYYY-MM-DD" -> Garmin workoutScheduleId for dates pushed to Garmin Connect
+    garmin_synced_dates_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 

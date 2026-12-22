@@ -566,6 +566,57 @@ async def test_invite_auth_and_progressive_overload_flow(client: AsyncClient):
 
     assert (await client.delete(f"/api/schedules/{sched_id}")).status_code == 200
 
+    # 7g. Rolling 4-week Garmin schedule sync + dedup + unschedule on delete
+    import app.routers.schedules as schedules_router
+
+    pushed_batches: list[list[tuple[int, str]]] = []
+    unscheduled_ids: list[list[int]] = []
+
+    async def fake_schedule_dates(db, uid, items):
+        pushed_batches.append(list(items))
+        return {pair: 9000 + i for i, pair in enumerate(items)}
+
+    async def fake_unschedule(db, uid, ids):
+        unscheduled_ids.append(list(ids))
+        return len(ids)
+
+    orig_sched_fn = schedules_router.schedule_garmin_workout_dates
+    orig_unsched_fn = schedules_router.unschedule_garmin_workouts
+    schedules_router.schedule_garmin_workout_dates = fake_schedule_dates
+    schedules_router.unschedule_garmin_workouts = fake_unschedule
+    try:
+        g_sched = await client.post(
+            "/api/schedules",
+            json={
+                "title": "Overkropp A",
+                "garmin_workout_id": 1712602696,
+                "recurrence_type": "weekly",
+                "start_date": today.isoformat(),
+                "weekdays": [today.weekday()],
+                "sync_to_garmin": True,
+            },
+        )
+        assert g_sched.status_code == 201
+        gs_body = g_sched.json()
+        assert gs_body["sync_to_garmin"] is True
+        assert gs_body["garmin_pushed_now"] == 5  # today + 4 weeks (days 0, 7, 14, 21, 28)
+        assert gs_body["garmin_synced_count"] == 5
+        assert len(pushed_batches) == 1
+
+        # Re-running manual sync pushes 0 duplicates
+        resync = await client.post("/api/schedules/sync-garmin")
+        assert resync.status_code == 200
+        assert resync.json()["pushed_count"] == 0
+
+        # Deleting the rule cleans up all 5 future scheduled Garmin IDs
+        del_g = await client.delete(f"/api/schedules/{gs_body['id']}")
+        assert del_g.status_code == 200
+        assert del_g.json()["garmin_unscheduled"] == 5
+        assert len(unscheduled_ids[0]) == 5
+    finally:
+        schedules_router.schedule_garmin_workout_dates = orig_sched_fn
+        schedules_router.unschedule_garmin_workouts = orig_unsched_fn
+
     # 8. Registration without invite fails; with invite succeeds; reusing invite fails
     await client.post("/api/auth/logout")
     bad_reg = await client.post(

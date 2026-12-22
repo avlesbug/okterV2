@@ -59,7 +59,7 @@ export function ScheduleWorkoutModal({
   const [weekdays, setWeekdays] = useState<number[]>([]);
   const [intervalDays, setIntervalDays] = useState(3);
   const [dayOfMonth, setDayOfMonth] = useState(new Date().getDate());
-  const [syncToGarmin, setSyncToGarmin] = useState(false);
+  const [syncToGarmin, setSyncToGarmin] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -73,7 +73,7 @@ export function ScheduleWorkoutModal({
     setWeekdays([]);
     setIntervalDays(3);
     setDayOfMonth(new Date().getDate());
-    setSyncToGarmin(false);
+    setSyncToGarmin(true);
 
     if (initialTarget?.garmin_workout_id) {
       setSelectedChoice(`garmin:${initialTarget.garmin_workout_id}`);
@@ -154,7 +154,7 @@ export function ScheduleWorkoutModal({
         weekdays: recurrence === 'weekly' ? weekdays : null,
         interval_days: recurrence === 'every_x_days' ? intervalDays : null,
         day_of_month: recurrence === 'monthly' ? dayOfMonth : null,
-        sync_to_garmin: recurrence === 'once' && Boolean(target.garmin_workout_id) && syncToGarmin,
+        sync_to_garmin: Boolean(target.garmin_workout_id) && syncToGarmin,
       });
       onScheduled(created);
       onClose();
@@ -380,18 +380,22 @@ export function ScheduleWorkoutModal({
             </div>
           )}
 
-          {/* Optional Garmin Calendar Sync for Single-Date Garmin Workouts */}
-          {recurrence === 'once' && currentTarget.garmin_workout_id && (
-            <label className="flex items-center justify-between rounded-2xl bg-zinc-950 border border-zinc-800 px-4 py-3 cursor-pointer">
+          {/* Garmin Calendar Sync (single-date or rolling 4-week recurring) */}
+          {currentTarget.garmin_workout_id && (
+            <label className="flex items-center justify-between gap-3 rounded-2xl bg-zinc-950 border border-zinc-800 px-4 py-3 cursor-pointer">
               <div>
-                <div className="text-xs font-semibold text-white">Also add to Garmin calendar</div>
-                <div className="text-[11px] text-zinc-500">Shows up on your Garmin Connect calendar & watch</div>
+                <div className="text-xs font-semibold text-white">Sync to Garmin Connect calendar</div>
+                <div className="text-[11px] text-zinc-500">
+                  {recurrence === 'once'
+                    ? 'Adds this date to your Garmin Connect calendar & watch'
+                    : 'Pushes the next 4 weeks to Garmin & auto-tops up as you open Økter'}
+                </div>
               </div>
               <input
                 type="checkbox"
                 checked={syncToGarmin}
                 onChange={(e) => setSyncToGarmin(e.target.checked)}
-                className="w-4 h-4 accent-emerald-500"
+                className="w-4 h-4 accent-emerald-500 shrink-0"
               />
             </label>
           )}

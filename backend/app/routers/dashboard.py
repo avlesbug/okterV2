@@ -15,6 +15,7 @@ from app.db.models import User, WorkoutSchedule, WorkoutSession
 from app.db.session import get_db
 from app.garmin.client import GarminNotConnectedError, fetch_garmin_dashboard, get_connection
 from app.routers.goals import evaluate_user_goals, format_garmin_running_prs
+from app.routers.schedules import maybe_top_up_garmin_schedules
 from app.schedules.engine import expand_schedules_to_calendar_items
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -90,6 +91,7 @@ async def get_dashboard(
     garmin_error: str | None = None
 
     if garmin_connected:
+        await maybe_top_up_garmin_schedules(db, user.id)
         try:
             garmin_data = await fetch_garmin_dashboard(db, user.id, force_refresh=refresh)
         except GarminNotConnectedError:

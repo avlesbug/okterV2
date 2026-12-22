@@ -80,6 +80,15 @@ def _apply_lightweight_migrations(sync_conn) -> None:
                 text("ALTER TABLE workout_sessions ADD COLUMN sport_type VARCHAR(64) NOT NULL DEFAULT 'strength_training'")
             )
 
+    if insp.has_table("workout_schedules"):
+        cols = {c["name"] for c in insp.get_columns("workout_schedules")}
+        if "sync_to_garmin" not in cols:
+            sync_conn.execute(
+                text("ALTER TABLE workout_schedules ADD COLUMN sync_to_garmin BOOLEAN NOT NULL DEFAULT 0")
+            )
+        if "garmin_synced_dates_json" not in cols:
+            sync_conn.execute(text("ALTER TABLE workout_schedules ADD COLUMN garmin_synced_dates_json JSON"))
+
     if insp.has_table("session_sets"):
         cols = {c["name"] for c in insp.get_columns("session_sets")}
         if "target_type" not in cols:

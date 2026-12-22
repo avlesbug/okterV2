@@ -8,6 +8,7 @@ import {
   Loader2,
   Play,
   Plus,
+  RefreshCw,
   Repeat,
   Search,
   Trash2,
@@ -72,6 +73,7 @@ export function WorkoutsPage({ onStartSession }: Props) {
   const [calItems, setCalItems] = useState<CalendarItem[]>([]);
   const [schedules, setSchedules] = useState<WorkoutSchedule[]>([]);
   const [calLoading, setCalLoading] = useState(false);
+  const [syncingGarminSchedules, setSyncingGarminSchedules] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [scheduleTarget, setScheduleTarget] = useState<SchedulableTarget | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -378,6 +380,85 @@ export function WorkoutsPage({ onStartSession }: Props) {
       {/* Calendar Tab */}
       {tab === 'calendar' && (
         <div className="space-y-3">
+          {/* Active Schedules Management List (pinned at top for instant visibility) */}
+          {schedules.length > 0 && (
+            <div className="rounded-3xl bg-zinc-900 border border-zinc-800 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                  <Repeat className="w-3.5 h-3.5 text-emerald-400" /> Scheduled Rules ({schedules.length})
+                </div>
+                {schedules.some((s) => s.sync_to_garmin) && (
+                  <button
+                    type="button"
+                    disabled={syncingGarminSchedules}
+                    onClick={async () => {
+                      setSyncingGarminSchedules(true);
+                      try {
+                        const res = await api.syncSchedulesToGarmin();
+                        clearHomeDashboardCache();
+                        setNotice(
+                          res.warning ??
+                            (res.pushed_count > 0
+                              ? `Added ${res.pushed_count} upcoming workout${res.pushed_count === 1 ? '' : 's'} to Garmin Connect.`
+                              : 'Garmin calendar is already synced 4 weeks ahead.'),
+                        );
+                        await loadCalendar(calYear, calMonth);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Garmin schedule sync failed');
+                      } finally {
+                        setSyncingGarminSchedules(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-emerald-500/40 text-[11px] font-semibold text-emerald-300 inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${syncingGarminSchedules ? 'animate-spin' : ''}`} />
+                    Sync Garmin
+                  </button>
+                )}
+              </div>
+              <div className="space-y-2">
+                {schedules.map((s) => (
+                  <div
+                    key={s.id}
+                    className="rounded-2xl bg-zinc-950 border border-zinc-800 px-3.5 py-3 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-white truncate">{s.title}</span>
+                        {s.sync_to_garmin && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 shrink-0">
+                            Garmin{s.garmin_synced_count ? ` · ${s.garmin_synced_count}` : ''}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-zinc-400 mt-0.5">
+                        {s.recurrence_label}
+                        {s.next_occurrence ? ` · Next: ${s.next_occurrence}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await api.deleteSchedule(s.id);
+                        clearHomeDashboardCache();
+                        if (res.garmin_unscheduled && res.garmin_unscheduled > 0) {
+                          setNotice(
+                            `Deleted "${s.title}" and removed ${res.garmin_unscheduled} future date${res.garmin_unscheduled === 1 ? '' : 's'} from Garmin Connect.`,
+                          );
+                        }
+                        await loadCalendar(calYear, calMonth);
+                      }}
+                      className="p-2 rounded-xl text-zinc-500 hover:text-red-400 hover:bg-zinc-900 shrink-0"
+                      aria-label={`Delete schedule ${s.title}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-between rounded-2xl bg-zinc-900 border border-zinc-800 px-4 py-3">
             <button type="button" onClick={() => shiftMonth(-1)} className="p-1.5 rounded-lg hover:bg-zinc-800">
               <ChevronLeft className="w-5 h-5" />
@@ -453,45 +534,6 @@ export function WorkoutsPage({ onStartSession }: Props) {
                   )}
                 </div>
               ))}
-            </div>
-          )}
-
-          {/* Active Schedules Management List */}
-          {schedules.length > 0 && (
-            <div className="rounded-3xl bg-zinc-900 border border-zinc-800 p-4 space-y-3 mt-4">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                  <Repeat className="w-3.5 h-3.5 text-emerald-400" /> Scheduled Rules ({schedules.length})
-                </div>
-              </div>
-              <div className="space-y-2">
-                {schedules.map((s) => (
-                  <div
-                    key={s.id}
-                    className="rounded-2xl bg-zinc-950 border border-zinc-800 px-3.5 py-3 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-white truncate">{s.title}</div>
-                      <div className="text-xs text-zinc-400 mt-0.5">
-                        {s.recurrence_label}
-                        {s.next_occurrence ? ` · Next: ${s.next_occurrence}` : ''}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.deleteSchedule(s.id);
-                        clearHomeDashboardCache();
-                        await loadCalendar(calYear, calMonth);
-                      }}
-                      className="p-2 rounded-xl text-zinc-500 hover:text-red-400 hover:bg-zinc-900 shrink-0"
-                      aria-label={`Delete schedule ${s.title}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
             </div>
           )}
         </div>
@@ -850,8 +892,12 @@ export function WorkoutsPage({ onStartSession }: Props) {
         onClose={() => setScheduleModalOpen(false)}
         onScheduled={async (sched) => {
           clearHomeDashboardCache();
+          const pushedNote =
+            sched.garmin_pushed_now && sched.garmin_pushed_now > 0
+              ? ` · ${sched.garmin_pushed_now} date${sched.garmin_pushed_now === 1 ? '' : 's'} pushed to Garmin Connect`
+              : '';
           setNotice(
-            sched.garmin_warning ?? `Scheduled "${sched.title}" (${sched.recurrence_label}).`,
+            sched.garmin_warning ?? `Scheduled "${sched.title}" (${sched.recurrence_label})${pushedNote}.`,
           );
           setTab('calendar');
           await loadCalendar(calYear, calMonth);

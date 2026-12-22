@@ -63,6 +63,9 @@ export interface WorkoutSchedule {
   weekdays?: number[] | null;
   interval_days?: number | null;
   day_of_month?: number | null;
+  sync_to_garmin?: boolean;
+  garmin_synced_count?: number;
+  garmin_pushed_now?: number;
   active: boolean;
   next_occurrence?: string | null;
   garmin_warning?: string;
@@ -477,5 +480,9 @@ export const api = {
     sync_to_garmin?: boolean;
   }) => request<WorkoutSchedule>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
   deleteSchedule: (scheduleId: number) =>
-    request<{ ok: boolean }>(`/api/schedules/${scheduleId}`, { method: 'DELETE' }),
+    request<{ ok: boolean; garmin_unscheduled?: number }>(`/api/schedules/${scheduleId}`, { method: 'DELETE' }),
+  syncSchedulesToGarmin: () =>
+    request<{ pushed_count: number; skipped?: boolean; warning?: string | null }>('/api/schedules/sync-garmin', {
+      method: 'POST',
+    }),
 };

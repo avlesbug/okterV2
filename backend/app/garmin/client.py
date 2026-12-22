@@ -510,6 +510,18 @@ async def upload_session_to_garmin(
     return activity_id
 
 
+def _extract_schedule_id(resp: Any) -> int | None:
+    if isinstance(resp, dict):
+        for key in ("workoutScheduleId", "id", "scheduleId"):
+            val = resp.get(key)
+            if val is not None:
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    pass
+    return None
+
+
 async def schedule_garmin_workout(
     db: AsyncSession,
     user_id: int,
@@ -524,3 +536,50 @@ async def schedule_garmin_workout(
     res = await _run_with_garmin(db, user_id, _work)
     invalidate_dashboard_cache(user_id)
     return res
+
+
+async def schedule_garmin_workout_dates(
+    db: AsyncSession,
+    user_id: int,
+    items: list[tuple[int, str]],
+) -> dict[tuple[int, str], int | None]:
+    """Batch-schedule multiple (garmin_workout_id, YYYY-MM-DD) pairs in one Garmin client session."""
+    if not items:
+        return {}
+
+    def _work(api: Garmin) -> dict[tuple[int, str], int | None]:
+        results: dict[tuple[int, str], int | None] = {}
+        for wid, dt_str in items:
+            resp = api.schedule_workout(wid, dt_str)
+            results[(wid, dt_str)] = _extract_schedule_id(resp)
+        return results
+
+    res = await _run_with_garmin(db, user_id, _work)
+    invalidate_dashboard_cache(user_id)
+    return res
+
+
+async def unschedule_garmin_workouts(
+    db: AsyncSession,
+    user_id: int,
+    schedule_ids: list[int],
+) -> int:
+    """Unschedule future Garmin calendar entries by workoutScheduleId. Returns count removed."""
+    clean_ids = [int(sid) for sid in schedule_ids if sid]
+    if not clean_ids:
+        return 0
+
+    def _work(api: Garmin) -> int:
+        removed = 0
+        for sid in clean_ids:
+            try:
+                api.unschedule_workout(sid)
+                removed += 1
+            except Exception:
+                # Ignore already-deleted / past items on Garmin
+                continue
+        return removed
+
+    removed = await _run_with_garmin(db, user_id, _work)
+    invalidate_dashboard_cache(user_id)
+    return removed
