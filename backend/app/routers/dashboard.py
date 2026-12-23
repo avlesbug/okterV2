@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -12,13 +13,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user
 from app.db.models import User, WorkoutSchedule, WorkoutSession
-from app.db.session import get_db
-from app.garmin.client import GarminNotConnectedError, fetch_garmin_dashboard, get_connection
+from app.db.session import get_db, get_session_factory
+from app.garmin.client import (
+    GarminNotConnectedError,
+    fetch_garmin_dashboard,
+    get_cached_garmin_dashboard,
+    get_connection,
+)
 from app.routers.goals import evaluate_user_goals, format_garmin_running_prs
 from app.routers.schedules import maybe_top_up_garmin_schedules
 from app.schedules.engine import expand_schedules_to_calendar_items
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
+
+
+async def _background_top_up_schedules(user_id: int) -> None:
+    try:
+        async with get_session_factory()() as bg_db:
+            await maybe_top_up_garmin_schedules(bg_db, user_id)
+    except Exception:
+        pass
 
 
 class YearlyGoalIn(BaseModel):
@@ -39,6 +53,10 @@ async def set_yearly_workout_goal(
 @router.get("")
 async def get_dashboard(
     refresh: bool = Query(default=False, description="Force refresh from Garmin Connect"),
+    cached_only: bool = Query(
+        default=False,
+        description="Return local DB + last persisted Garmin snapshot immediately without waiting on Garmin HTTP",
+    ),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
@@ -89,15 +107,26 @@ async def get_dashboard(
     garmin_connected = conn is not None and conn.status == "connected"
     garmin_data: dict[str, Any] | None = None
     garmin_error: str | None = None
+    garmin_stale = False
 
     if garmin_connected:
-        await maybe_top_up_garmin_schedules(db, user.id)
-        try:
-            garmin_data = await fetch_garmin_dashboard(db, user.id, force_refresh=refresh)
-        except GarminNotConnectedError:
-            garmin_connected = False
-        except Exception as exc:
-            garmin_error = str(exc)
+        if cached_only and not refresh:
+            cached_snap, is_fresh = get_cached_garmin_dashboard(user.id, conn)
+            garmin_data = cached_snap
+            garmin_stale = not is_fresh
+        else:
+            # Kick off rolling 4-week schedule top-up in the background so it never blocks Home load
+            asyncio.create_task(_background_top_up_schedules(user.id))
+            try:
+                garmin_data = await fetch_garmin_dashboard(db, user.id, force_refresh=refresh)
+                garmin_stale = False
+            except GarminNotConnectedError:
+                garmin_connected = False
+            except Exception as exc:
+                garmin_error = str(exc)
+                # Fall back to last persisted Garmin snapshot if live refresh fails
+                garmin_data, _ = get_cached_garmin_dashboard(user.id, conn)
+                garmin_stale = True
 
     garmin_total = garmin_data["total_activities"] if garmin_data else 0
     total_workouts = garmin_total + unsynced_count if garmin_data is not None else local_completed_count
@@ -173,6 +202,7 @@ async def get_dashboard(
     return {
         "year": current_year,
         "garmin_connected": garmin_connected,
+        "garmin_stale": garmin_stale,
         "garmin_display_name": conn.garmin_display_name if conn else None,
         "garmin_error": garmin_error,
         "total_workouts": total_workouts,

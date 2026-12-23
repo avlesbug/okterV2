@@ -68,6 +68,11 @@ def _apply_lightweight_migrations(sync_conn) -> None:
         if "yearly_workout_goal" not in cols:
             sync_conn.execute(text("ALTER TABLE users ADD COLUMN yearly_workout_goal INTEGER"))
 
+    if insp.has_table("garmin_connections"):
+        cols = {c["name"] for c in insp.get_columns("garmin_connections")}
+        if "cached_dashboard_json" not in cols:
+            sync_conn.execute(text("ALTER TABLE garmin_connections ADD COLUMN cached_dashboard_json JSON"))
+
     if insp.has_table("progression_rules"):
         cols = {c["name"] for c in insp.get_columns("progression_rules")}
         if "weight_tiers_json" not in cols:

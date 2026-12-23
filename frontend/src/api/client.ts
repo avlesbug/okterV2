@@ -98,6 +98,7 @@ export interface GarminRunningPr {
 export interface DashboardData {
   year: number;
   garmin_connected: boolean;
+  garmin_stale?: boolean;
   garmin_display_name?: string | null;
   garmin_error?: string | null;
   total_workouts: number;
@@ -361,8 +362,15 @@ export const api = {
     request<ExerciseCatalogItem[]>(`/api/garmin/exercises?q=${encodeURIComponent(q)}&limit=30`),
 
   // Dashboard
-  dashboard: (refresh = false) =>
-    request<DashboardData>(refresh ? '/api/dashboard?refresh=true' : '/api/dashboard'),
+  dashboard: (opts?: boolean | { refresh?: boolean; cachedOnly?: boolean }) => {
+    const refresh = typeof opts === 'boolean' ? opts : Boolean(opts?.refresh);
+    const cachedOnly = typeof opts === 'object' ? Boolean(opts?.cachedOnly) : false;
+    const params = new URLSearchParams();
+    if (refresh) params.set('refresh', 'true');
+    if (cachedOnly) params.set('cached_only', 'true');
+    const qs = params.toString();
+    return request<DashboardData>(qs ? `/api/dashboard?${qs}` : '/api/dashboard');
+  },
   setYearlyGoal: (yearly_workout_goal: number | null) =>
     request<{ yearly_workout_goal: number | null }>('/api/dashboard/goal', {
       method: 'PUT',

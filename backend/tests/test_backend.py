@@ -517,11 +517,12 @@ async def test_invite_auth_and_progressive_overload_flow(client: AsyncClient):
     cal_resp = (await client.get(f"/api/workouts/calendar?year={today.year}&month={today.month}")).json()
     assert any(i.get("schedule_id") == sched_id and i["date"] == today.isoformat() for i in cal_resp["items"])
 
-    dash_with_sched = (await client.get("/api/dashboard")).json()
+    dash_with_sched = (await client.get("/api/dashboard?cached_only=true")).json()
     assert dash_with_sched["next_workout"] is not None
     assert dash_with_sched["next_workout"]["title"] == "Upper Push/Pull"
     assert dash_with_sched["next_workout"]["template_id"] == template_id
     assert dash_with_sched["yearly_workout_goal"] is None
+    assert dash_with_sched["garmin_stale"] is False
 
     goal_resp = await client.put("/api/dashboard/goal", json={"yearly_workout_goal": 300})
     assert goal_resp.status_code == 200

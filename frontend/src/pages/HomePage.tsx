@@ -54,15 +54,37 @@ function sportLabel(sport?: string | null): string {
   return sport.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-let cachedDashboard: DashboardData | null = null;
+const DASHBOARD_STORAGE_KEY = 'okter_dashboard_v1';
+
+function readStoredDashboard(): DashboardData | null {
+  try {
+    const raw = localStorage.getItem(DASHBOARD_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as DashboardData) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDashboard(d: DashboardData | null) {
+  try {
+    if (d) localStorage.setItem(DASHBOARD_STORAGE_KEY, JSON.stringify(d));
+    else localStorage.removeItem(DASHBOARD_STORAGE_KEY);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+let cachedDashboard: DashboardData | null = readStoredDashboard();
 
 export function clearHomeDashboardCache() {
   cachedDashboard = null;
+  writeStoredDashboard(null);
 }
 
 export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGoToSettings }: Props) {
   const [data, setData] = useState<DashboardData | null>(cachedDashboard);
   const [loading, setLoading] = useState(!cachedDashboard);
+  const [syncingGarmin, setSyncingGarmin] = useState(false);
   const [starting, setStarting] = useState(false);
   const [discardingActive, setDiscardingActive] = useState(false);
   const [editingGoal, setEditingGoal] = useState(false);
@@ -72,16 +94,48 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
   const [editingPrGoal, setEditingPrGoal] = useState<PersonalGoal | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  function saveDashboardState(next: DashboardData) {
+    cachedDashboard = next;
+    writeStoredDashboard(next);
+    setData(next);
+  }
+
   async function load(forceRefresh = false) {
-    setLoading(true);
     setError(null);
+    if (forceRefresh) {
+      setSyncingGarmin(true);
+      try {
+        const fresh = await api.dashboard({ refresh: true });
+        saveDashboardState(fresh);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to refresh dashboard');
+      } finally {
+        setLoading(false);
+        setSyncingGarmin(false);
+      }
+      return;
+    }
+
+    // Stage 1: Fast local DB + persisted SQLite Garmin snapshot (~15ms, zero Garmin wait!)
+    if (!cachedDashboard) setLoading(true);
     try {
-      const res = await api.dashboard(forceRefresh);
-      cachedDashboard = res;
-      setData(res);
+      const fast = await api.dashboard({ cachedOnly: true });
+      saveDashboardState(fast);
+      setLoading(false);
+
+      // Stage 2: If Garmin snapshot is stale, refresh live from Garmin in parallel in the background
+      if (fast.garmin_connected && fast.garmin_stale) {
+        setSyncingGarmin(true);
+        api
+          .dashboard({ refresh: false })
+          .then((live) => saveDashboardState(live))
+          .catch(() => {
+            // Keep fast snapshot visible if Garmin is momentarily slow/unreachable
+          })
+          .finally(() => setSyncingGarmin(false));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load dashboard');
-    } finally {
       setLoading(false);
     }
   }
@@ -118,20 +172,24 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-white leading-tight">Økter</h1>
             <p className="text-xs text-zinc-400 mt-0.5">
-              {data?.garmin_connected
-                ? `Garmin linked${data.garmin_display_name ? ` · ${data.garmin_display_name}` : ''}`
-                : 'Garmin Connect not linked yet'}
+              {syncingGarmin
+                ? 'Syncing Garmin...'
+                : data?.garmin_connected
+                  ? `Garmin linked${data.garmin_display_name ? ` · ${data.garmin_display_name}` : ''}`
+                  : data
+                    ? 'Garmin Connect not linked yet'
+                    : 'Loading...'}
             </p>
           </div>
         </div>
         <button
           type="button"
           onClick={() => load(true)}
-          disabled={loading}
+          disabled={loading || syncingGarmin}
           className="p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white active:scale-95 transition"
           aria-label="Refresh dashboard"
         >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-4 h-4 ${loading || syncingGarmin ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
@@ -163,6 +221,7 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
                 setData((prev) => {
                   const next = prev ? { ...prev, active_session: null } : prev;
                   cachedDashboard = next;
+                  writeStoredDashboard(next);
                   return next;
                 });
                 await load(false);
@@ -229,6 +288,7 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
             setData((prev) => {
               const updated = prev ? { ...prev, yearly_workout_goal: res.yearly_workout_goal } : prev;
               cachedDashboard = updated;
+              writeStoredDashboard(updated);
               return updated;
             });
             setEditingGoal(false);

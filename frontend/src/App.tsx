@@ -1,20 +1,51 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Dumbbell, History, Home, Loader2, Settings, TrendingUp } from 'lucide-react';
 import { api, type User } from './api/client';
-import { AuthPage } from './pages/AuthPage';
-import { HistoryPage } from './pages/HistoryPage';
 import { HomePage, clearHomeDashboardCache } from './pages/HomePage';
-import { ProgressPage } from './pages/ProgressPage';
-import { RunnerPage } from './pages/RunnerPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { WorkoutsPage } from './pages/WorkoutsPage';
+
+// Code-split secondary tabs & runner so initial PWA launch parses minimal JS
+const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const HistoryPage = lazy(() => import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage })));
+const ProgressPage = lazy(() => import('./pages/ProgressPage').then((m) => ({ default: m.ProgressPage })));
+const RunnerPage = lazy(() => import('./pages/RunnerPage').then((m) => ({ default: m.RunnerPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const WorkoutsPage = lazy(() => import('./pages/WorkoutsPage').then((m) => ({ default: m.WorkoutsPage })));
 
 type Tab = 'home' | 'workouts' | 'progress' | 'history' | 'settings';
 
+const USER_CACHE_KEY = 'okter_user_v1';
+
+function readCachedUser(): User | null {
+  try {
+    const raw = localStorage.getItem(USER_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(u: User | null) {
+  try {
+    if (u) localStorage.setItem(USER_CACHE_KEY, JSON.stringify(u));
+    else localStorage.removeItem(USER_CACHE_KEY);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function TabFallback() {
+  return (
+    <div className="min-h-[60dvh] flex items-center justify-center text-zinc-400 gap-2 text-sm">
+      <Loader2 className="w-5 h-5 animate-spin text-emerald-400" /> Loading...
+    </div>
+  );
+}
+
 export function App() {
-  const [booting, setBooting] = useState(true);
+  const initialCachedUser = readCachedUser();
+  const [booting, setBooting] = useState(!initialCachedUser);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<User | null>(initialCachedUser);
   const [tab, setTab] = useState<Tab>('home');
   const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
 
@@ -26,6 +57,13 @@ export function App() {
       .then((st) => {
         setNeedsBootstrap(st.needs_bootstrap);
         setUser(st.user);
+        writeCachedUser(st.user);
+        if (!st.user) {
+          clearHomeDashboardCache();
+        }
+      })
+      .catch(() => {
+        // Offline launch: keep cached user shell visible so offline drafts/cache still work
       })
       .finally(() => setBooting(false));
   }, []);
@@ -50,34 +88,39 @@ export function App() {
 
   if (!user) {
     return (
-      <AuthPage
-        needsBootstrap={needsBootstrap}
-        initialInviteCode={initialInviteCode}
-        onAuthenticated={(u) => {
-          setUser(u);
-          setNeedsBootstrap(false);
-          if (initialInviteCode) {
-            window.history.replaceState({}, '', '/');
-          }
-        }}
-      />
+      <Suspense fallback={<TabFallback />}>
+        <AuthPage
+          needsBootstrap={needsBootstrap}
+          initialInviteCode={initialInviteCode}
+          onAuthenticated={(u) => {
+            setUser(u);
+            writeCachedUser(u);
+            setNeedsBootstrap(false);
+            if (initialInviteCode) {
+              window.history.replaceState({}, '', '/');
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (activeSessionId !== null) {
     return (
-      <RunnerPage
-        sessionId={activeSessionId}
-        onBack={() => setActiveSessionId(null)}
-        onFinished={() => {
-          setActiveSessionId(null);
-          setTab('history');
-        }}
-        onDiscarded={() => {
-          setActiveSessionId(null);
-          setTab('home');
-        }}
-      />
+      <Suspense fallback={<TabFallback />}>
+        <RunnerPage
+          sessionId={activeSessionId}
+          onBack={() => setActiveSessionId(null)}
+          onFinished={() => {
+            setActiveSessionId(null);
+            setTab('history');
+          }}
+          onDiscarded={() => {
+            setActiveSessionId(null);
+            setTab('home');
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -92,18 +135,23 @@ export function App() {
             onGoToSettings={() => setTab('settings')}
           />
         )}
-        {tab === 'workouts' && <WorkoutsPage onStartSession={handleStartSession} />}
-        {tab === 'progress' && <ProgressPage />}
-        {tab === 'history' && <HistoryPage onOpenSession={(id) => setActiveSessionId(id)} />}
-        {tab === 'settings' && (
-          <SettingsPage
-            user={user}
-            onLoggedOut={() => {
-              clearHomeDashboardCache();
-              setUser(null);
-              setTab('home');
-            }}
-          />
+        {tab !== 'home' && (
+          <Suspense fallback={<TabFallback />}>
+            {tab === 'workouts' && <WorkoutsPage onStartSession={handleStartSession} />}
+            {tab === 'progress' && <ProgressPage />}
+            {tab === 'history' && <HistoryPage onOpenSession={(id) => setActiveSessionId(id)} />}
+            {tab === 'settings' && (
+              <SettingsPage
+                user={user}
+                onLoggedOut={() => {
+                  clearHomeDashboardCache();
+                  writeCachedUser(null);
+                  setUser(null);
+                  setTab('home');
+                }}
+              />
+            )}
+          </Suspense>
         )}
       </main>
 
