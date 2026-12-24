@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Search, X, Plus } from 'lucide-react';
 import { api, type ExerciseCatalogItem } from '../api/client';
 
@@ -8,13 +8,23 @@ interface Props {
   onSelect: (item: ExerciseCatalogItem) => void;
 }
 
+interface ViewportMetrics {
+  height: number;
+  offsetTop: number;
+}
+
 export function ExercisePickerModal({ open, onClose, onSelect }: Props) {
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<ExerciseCatalogItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [viewport, setViewport] = useState<ViewportMetrics | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setQuery('');
+      return;
+    }
     let cancelled = false;
     const timer = setTimeout(async () => {
       setLoading(true);
@@ -33,12 +43,55 @@ export function ExercisePickerModal({ open, onClose, onSelect }: Props) {
     };
   }, [open, query]);
 
+  // Track iOS visualViewport so the sheet stays pinned to the visible area above the keyboard.
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const vv = window.visualViewport;
+    if (!vv) {
+      return () => {
+        document.body.style.overflow = prevOverflow;
+      };
+    }
+
+    const syncViewport = () => {
+      setViewport({
+        height: vv.height,
+        offsetTop: vv.offsetTop,
+      });
+    };
+
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      vv.removeEventListener('resize', syncViewport);
+      vv.removeEventListener('scroll', syncViewport);
+    };
+  }, [open]);
+
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-zinc-900 border border-zinc-800 max-h-[85vh] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800">
+    <div
+      style={
+        viewport
+          ? {
+              top: `${viewport.offsetTop}px`,
+              height: `${viewport.height}px`,
+            }
+          : undefined
+      }
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-x-0 top-0 h-[100dvh] z-50 flex items-stretch sm:items-center justify-center bg-black/75 backdrop-blur-sm pt-[max(env(safe-area-inset-top),0.75rem)] sm:p-4"
+    >
+      <div className="w-full max-w-lg h-full sm:h-[min(80vh,640px)] rounded-t-3xl sm:rounded-3xl bg-zinc-900 border border-b-0 sm:border-b border-zinc-800 flex flex-col overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-zinc-800">
           <h3 className="font-semibold text-base text-white">Add Garmin Exercise</h3>
           <button
             type="button"
@@ -49,21 +102,36 @@ export function ExercisePickerModal({ open, onClose, onSelect }: Props) {
           </button>
         </div>
 
-        <div className="p-4 border-b border-zinc-800">
+        <div className="shrink-0 p-3.5 border-b border-zinc-800">
           <div className="relative">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              ref={inputRef}
               type="text"
               autoFocus
+              enterKeyHint="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search bench press, squat, pull up, lateral raise..."
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl pl-10 pr-10 py-3 text-base sm:text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
             />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => {
+                  setQuery('');
+                  inputRef.current?.focus();
+                }}
+                className="p-1.5 rounded-full text-zinc-400 hover:text-white absolute right-2 top-1/2 -translate-y-1/2"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="overflow-y-auto flex-1 divide-y divide-zinc-800/70">
+        <div className="overflow-y-auto overscroll-contain flex-1 min-h-0 divide-y divide-zinc-800/70 pb-[env(safe-area-inset-bottom)]">
           {loading && <div className="p-6 text-center text-sm text-zinc-400">Searching Garmin catalog...</div>}
           {!loading && items.length === 0 && (
             <div className="p-6 text-center space-y-3">
