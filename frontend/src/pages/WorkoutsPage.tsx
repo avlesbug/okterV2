@@ -1,29 +1,22 @@
 import { useEffect, useState } from 'react';
 import {
-  Calendar as CalendarIcon,
   CalendarPlus,
-  ChevronLeft,
-  ChevronRight,
   Dumbbell,
   Loader2,
   Pencil,
   Play,
   Plus,
-  RefreshCw,
-  Repeat,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   api,
-  type CalendarItem,
   type GarminWorkoutDraft,
   type GarminWorkoutSummary,
   type LocalTemplate,
   type TemplateBlock,
   type WorkoutDetail,
-  type WorkoutSchedule,
 } from '../api/client';
 import { ExercisePickerModal } from '../components/ExercisePickerModal';
 import { GarminWorkoutBuilderModal } from '../components/GarminWorkoutBuilderModal';
@@ -37,12 +30,8 @@ interface Props {
     name?: string;
     scheduled_date?: string;
   }) => Promise<void>;
+  onGoToCalendar?: () => void;
 }
-
-const MONTH_NAMES = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
 
 function formatDurationShort(sec?: number | null): string {
   if (!sec || sec <= 0) return '—';
@@ -60,8 +49,8 @@ function formatDistanceShort(meters?: number | null): string {
   return `${Math.round(meters)} m`;
 }
 
-export function WorkoutsPage({ onStartSession }: Props) {
-  const [tab, setTab] = useState<'garmin' | 'calendar' | 'templates'>('garmin');
+export function WorkoutsPage({ onStartSession, onGoToCalendar }: Props) {
+  const [tab, setTab] = useState<'garmin' | 'templates'>('garmin');
   const [sportFilter, setSportFilter] = useState<'all' | 'strength' | 'cardio'>('all');
   const [search, setSearch] = useState('');
   const [allGarminWorkouts, setAllGarminWorkouts] = useState<GarminWorkoutSummary[]>([]);
@@ -69,16 +58,7 @@ export function WorkoutsPage({ onStartSession }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Calendar & Schedules state
-  const now = new Date();
-  const [calYear, setCalYear] = useState(now.getFullYear());
-  const [calMonth, setCalMonth] = useState(now.getMonth() + 1);
-  const [calItems, setCalItems] = useState<CalendarItem[]>([]);
-  const [schedules, setSchedules] = useState<WorkoutSchedule[]>([]);
-  const [calLoading, setCalLoading] = useState(false);
-  const [syncingGarminSchedules, setSyncingGarminSchedules] = useState(false);
-  const [deletingScheduleId, setDeletingScheduleId] = useState<number | null>(null);
-  const [deletingCalendarKey, setDeletingCalendarKey] = useState<string | null>(null);
+  // Schedule modal (per-workout shortcut)
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [scheduleTarget, setScheduleTarget] = useState<SchedulableTarget | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -114,19 +94,6 @@ export function WorkoutsPage({ onStartSession }: Props) {
     }
   }
 
-  async function loadCalendar(y: number, m: number) {
-    setCalLoading(true);
-    try {
-      const [res, schedList] = await Promise.all([api.calendar(y, m), api.listSchedules().catch(() => [])]);
-      setCalItems(res.items);
-      setSchedules(schedList);
-    } catch {
-      setCalItems([]);
-    } finally {
-      setCalLoading(false);
-    }
-  }
-
   function openScheduleModal(target: SchedulableTarget | null) {
     setScheduleTarget(target);
     setScheduleModalOpen(true);
@@ -135,12 +102,6 @@ export function WorkoutsPage({ onStartSession }: Props) {
   useEffect(() => {
     loadWorkouts();
   }, []);
-
-  useEffect(() => {
-    if (tab === 'calendar') {
-      loadCalendar(calYear, calMonth);
-    }
-  }, [tab, calYear, calMonth]);
 
   async function openGarminDetail(id: number) {
     setDetailLoading(true);
@@ -209,112 +170,31 @@ export function WorkoutsPage({ onStartSession }: Props) {
   const strengthList = filteredGarmin.filter((w) => w.sport_type === 'strength_training');
   const cardioList = filteredGarmin.filter((w) => w.sport_type !== 'strength_training');
 
-  async function handleDeleteScheduleRule(scheduleId: number, title: string) {
-    if (
-      !window.confirm(
-        `Delete schedule "${title}"? This will also remove its upcoming workouts from your calendar and Garmin Connect.`,
-      )
-    ) {
-      return;
-    }
-    setDeletingScheduleId(scheduleId);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await api.deleteSchedule(scheduleId);
-      clearHomeDashboardCache();
-      if (res.warning) {
-        setError(res.warning);
-      } else if (res.garmin_unscheduled && res.garmin_unscheduled > 0) {
-        setNotice(
-          `Deleted "${title}" and removed ${res.garmin_unscheduled} upcoming workout${res.garmin_unscheduled === 1 ? '' : 's'} from Garmin Connect.`,
-        );
-      } else {
-        setNotice(`Deleted schedule "${title}".`);
-      }
-      await loadCalendar(calYear, calMonth);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not delete schedule');
-    } finally {
-      setDeletingScheduleId(null);
-    }
-  }
-
-  async function handleRemoveCalendarItem(item: CalendarItem) {
-    if (item.source === 'okter' && item.schedule_id) {
-      await handleDeleteScheduleRule(item.schedule_id, item.title);
-      return;
-    }
-    if (item.source === 'garmin' && typeof item.id === 'number') {
-      if (!window.confirm(`Remove "${item.title}" on ${item.date} from your Garmin calendar?`)) {
-        return;
-      }
-      const key = `${item.id}-${item.date}`;
-      setDeletingCalendarKey(key);
-      setError(null);
-      setNotice(null);
-      try {
-        await api.unscheduleGarminCalendarItem(item.id);
-        clearHomeDashboardCache();
-        setNotice(`Removed "${item.title}" (${item.date}) from Garmin calendar.`);
-        await loadCalendar(calYear, calMonth);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Could not remove workout from Garmin calendar');
-      } finally {
-        setDeletingCalendarKey(null);
-      }
-    }
-  }
-
-  function shiftMonth(delta: number) {
-    let m = calMonth + delta;
-    let y = calYear;
-    if (m < 1) {
-      m = 12;
-      y -= 1;
-    } else if (m > 12) {
-      m = 1;
-      y += 1;
-    }
-    setCalYear(y);
-    setCalMonth(m);
-  }
-
   return (
     <div className="space-y-4 pb-28">
       <div className="flex items-center justify-between gap-2">
         <h1 className="text-2xl font-bold tracking-tight text-white">Workouts</h1>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => openScheduleModal(null)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-emerald-500/40 text-emerald-300 text-xs font-semibold"
-          >
-            <CalendarPlus className="w-4 h-4" /> Schedule
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (tab === 'templates') {
-                setCreatingTemplate(true);
-              } else {
-                setGarminBuilderDraft(null);
-                setGarminBuilderOpen(true);
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-semibold"
-          >
-            <Plus className="w-4 h-4" /> {tab === 'templates' ? 'New Routine' : 'New Workout'}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            if (tab === 'templates') {
+              setCreatingTemplate(true);
+            } else {
+              setGarminBuilderDraft(null);
+              setGarminBuilderOpen(true);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-semibold"
+        >
+          <Plus className="w-4 h-4" /> {tab === 'templates' ? 'New Routine' : 'New Workout'}
+        </button>
       </div>
 
       {/* Sub-navigation */}
-      <div className="grid grid-cols-3 p-1 rounded-2xl bg-zinc-900 border border-zinc-800 text-xs font-semibold">
+      <div className="grid grid-cols-2 p-1 rounded-2xl bg-zinc-900 border border-zinc-800 text-xs font-semibold">
         {(
           [
             ['garmin', `Garmin (${allGarminWorkouts.length})`],
-            ['calendar', 'Calendar'],
             ['templates', `My Routines (${localTemplates.length})`],
           ] as const
         ).map(([key, label]) => (
@@ -446,192 +326,6 @@ export function WorkoutsPage({ onStartSession }: Props) {
                     ))}
                   </div>
                 ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Calendar Tab */}
-      {tab === 'calendar' && (
-        <div className="space-y-3">
-          {/* Active Schedules Management List (pinned at top for instant visibility) */}
-          {schedules.length > 0 && (
-            <div className="rounded-3xl bg-zinc-900 border border-zinc-800 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                  <Repeat className="w-3.5 h-3.5 text-emerald-400" /> Scheduled Rules ({schedules.length})
-                </div>
-                {schedules.some((s) => s.sync_to_garmin) && (
-                  <button
-                    type="button"
-                    disabled={syncingGarminSchedules}
-                    onClick={async () => {
-                      setSyncingGarminSchedules(true);
-                      try {
-                        const res = await api.syncSchedulesToGarmin();
-                        clearHomeDashboardCache();
-                        setNotice(
-                          res.warning ??
-                            (res.pushed_count > 0
-                              ? `Added ${res.pushed_count} upcoming workout${res.pushed_count === 1 ? '' : 's'} to Garmin Connect.`
-                              : 'Garmin calendar is already synced 4 weeks ahead.'),
-                        );
-                        await loadCalendar(calYear, calMonth);
-                      } catch (err) {
-                        setError(err instanceof Error ? err.message : 'Garmin schedule sync failed');
-                      } finally {
-                        setSyncingGarminSchedules(false);
-                      }
-                    }}
-                    className="px-2.5 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-emerald-500/40 text-[11px] font-semibold text-emerald-300 inline-flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${syncingGarminSchedules ? 'animate-spin' : ''}`} />
-                    Sync Garmin
-                  </button>
-                )}
-              </div>
-              <div className="space-y-2">
-                {schedules.map((s) => (
-                  <div
-                    key={s.id}
-                    className="rounded-2xl bg-zinc-950 border border-zinc-800 px-3.5 py-3 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-white truncate">{s.title}</span>
-                        {s.sync_to_garmin && (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 shrink-0">
-                            Garmin{s.garmin_synced_count ? ` · ${s.garmin_synced_count}` : ''}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-zinc-400 mt-0.5">
-                        {s.recurrence_label}
-                        {s.next_occurrence ? ` · Next: ${s.next_occurrence}` : ''}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={deletingScheduleId === s.id}
-                      onClick={() => handleDeleteScheduleRule(s.id, s.title)}
-                      className="p-2 rounded-xl text-zinc-400 hover:text-red-400 hover:bg-zinc-900 shrink-0 disabled:opacity-40"
-                      aria-label={`Delete schedule ${s.title}`}
-                      title="Delete schedule and remove upcoming calendar workouts"
-                    >
-                      {deletingScheduleId === s.id ? (
-                        <Loader2 className="w-4 h-4 animate-spin text-red-400" />
-                      ) : (
-                        <Trash2 className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="flex items-center justify-between rounded-2xl bg-zinc-900 border border-zinc-800 px-4 py-3">
-            <button type="button" onClick={() => shiftMonth(-1)} className="p-1.5 rounded-lg hover:bg-zinc-800">
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-            <div className="font-semibold text-sm text-white flex items-center gap-2">
-              <CalendarIcon className="w-4 h-4 text-emerald-400" />
-              {MONTH_NAMES[calMonth - 1]} {calYear}
-            </div>
-            <button type="button" onClick={() => shiftMonth(1)} className="p-1.5 rounded-lg hover:bg-zinc-800">
-              <ChevronRight className="w-5 h-5" />
-            </button>
-          </div>
-
-          {calLoading ? (
-            <div className="py-10 text-center text-sm text-zinc-400 flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin" /> Loading calendar...
-            </div>
-          ) : calItems.length === 0 ? (
-            <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-6 text-center space-y-3">
-              <p className="text-sm text-zinc-400">No workouts scheduled for {MONTH_NAMES[calMonth - 1]}.</p>
-              <button
-                type="button"
-                onClick={() => openScheduleModal(null)}
-                className="px-4 py-2 rounded-xl bg-emerald-500 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5"
-              >
-                <CalendarPlus className="w-4 h-4" /> Schedule a Workout
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {calItems.map((item) => (
-                <div
-                  key={`${item.id}-${item.date}`}
-                  className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 flex items-center justify-between gap-3"
-                >
-                  <div
-                    className="flex-1 cursor-pointer min-w-0"
-                    onClick={() => {
-                      if (item.workout_id) openGarminDetail(item.workout_id);
-                      else if (item.template_id) openLocalDetail(item.template_id);
-                    }}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono text-emerald-400">{item.date}</span>
-                      {item.recurrence_label && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-medium inline-flex items-center gap-1">
-                          <Repeat className="w-2.5 h-2.5" /> {item.recurrence_label}
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-semibold text-sm text-white mt-0.5 truncate">{item.title}</div>
-                    <div className="text-xs text-zinc-400 capitalize mt-0.5">
-                      {item.source === 'okter' ? 'Økter schedule' : item.item_type} ·{' '}
-                      {item.sport_type.replace(/_/g, ' ')}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {((item.source === 'okter' && item.schedule_id) ||
-                      (item.source === 'garmin' && typeof item.id === 'number' && item.item_type === 'workout')) && (
-                      <button
-                        type="button"
-                        disabled={
-                          deletingCalendarKey === `${item.id}-${item.date}` ||
-                          (item.schedule_id != null && deletingScheduleId === item.schedule_id)
-                        }
-                        onClick={() => handleRemoveCalendarItem(item)}
-                        className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-red-400 hover:border-red-500/30 disabled:opacity-40"
-                        aria-label={`Remove ${item.title} from calendar`}
-                        title={
-                          item.source === 'okter'
-                            ? 'Delete schedule rule & remove from calendar'
-                            : 'Remove from Garmin calendar'
-                        }
-                      >
-                        {deletingCalendarKey === `${item.id}-${item.date}` ||
-                        (item.schedule_id != null && deletingScheduleId === item.schedule_id) ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400" />
-                        ) : (
-                          <Trash2 className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    )}
-                    {(item.workout_id || item.template_id || item.source === 'okter') && (
-                      <button
-                        type="button"
-                        disabled={starting}
-                        onClick={() =>
-                          startWorkout({
-                            garmin_workout_id: item.workout_id ?? undefined,
-                            template_id: item.template_id ?? undefined,
-                            name: item.title,
-                            scheduled_date: item.date,
-                          })
-                        }
-                        className="px-3 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" /> Start
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
             </div>
           )}
         </div>
@@ -1060,8 +754,9 @@ export function WorkoutsPage({ onStartSession }: Props) {
           setNotice(
             sched.garmin_warning ?? `Scheduled "${sched.title}" (${sched.recurrence_label})${pushedNote}.`,
           );
-          setTab('calendar');
-          await loadCalendar(calYear, calMonth);
+          if (onGoToCalendar) {
+            onGoToCalendar();
+          }
         }}
       />
 

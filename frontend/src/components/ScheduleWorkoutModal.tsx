@@ -19,6 +19,7 @@ export interface SchedulableTarget {
 interface Props {
   open: boolean;
   initialTarget: SchedulableTarget | null;
+  defaultDate?: string | null;
   garminWorkouts: GarminWorkoutSummary[];
   localTemplates: LocalTemplate[];
   onClose: () => void;
@@ -46,6 +47,7 @@ function todayIso(): string {
 export function ScheduleWorkoutModal({
   open,
   initialTarget,
+  defaultDate,
   garminWorkouts,
   localTemplates,
   onClose,
@@ -66,13 +68,13 @@ export function ScheduleWorkoutModal({
   useEffect(() => {
     if (!open) return;
     setError(null);
-    const today = todayIso();
-    setStartDate(today);
+    const initialDate = defaultDate && /^\d{4}-\d{2}-\d{2}$/.test(defaultDate) ? defaultDate : todayIso();
+    setStartDate(initialDate);
     setEndDate('');
     setRecurrence('weekly');
     setWeekdays([]);
     setIntervalDays(3);
-    setDayOfMonth(new Date().getDate());
+    setDayOfMonth(Number(initialDate.slice(8, 10)) || new Date().getDate());
     setSyncToGarmin(true);
 
     if (initialTarget?.garmin_workout_id) {

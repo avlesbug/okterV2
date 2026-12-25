@@ -1,18 +1,18 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Dumbbell, History, Home, Loader2, Settings, TrendingUp } from 'lucide-react';
+import { CalendarDays, Dumbbell, Home, Loader2, Settings, TrendingUp } from 'lucide-react';
 import { api, type User } from './api/client';
 import { HomePage, clearHomeDashboardCache } from './pages/HomePage';
 import { prefetchExerciseCatalog } from './utils/exerciseCatalog';
 
 // Code-split secondary tabs & runner so initial PWA launch parses minimal JS
 const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
-const HistoryPage = lazy(() => import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage })));
+const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
 const ProgressPage = lazy(() => import('./pages/ProgressPage').then((m) => ({ default: m.ProgressPage })));
 const RunnerPage = lazy(() => import('./pages/RunnerPage').then((m) => ({ default: m.RunnerPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const WorkoutsPage = lazy(() => import('./pages/WorkoutsPage').then((m) => ({ default: m.WorkoutsPage })));
 
-type Tab = 'home' | 'workouts' | 'progress' | 'history' | 'settings';
+type Tab = 'home' | 'workouts' | 'progress' | 'calendar' | 'settings';
 
 const USER_CACHE_KEY = 'okter_user_v1';
 
@@ -123,7 +123,7 @@ export function App() {
           onBack={() => setActiveSessionId(null)}
           onFinished={() => {
             setActiveSessionId(null);
-            setTab('history');
+            setTab('calendar');
           }}
           onDiscarded={() => {
             setActiveSessionId(null);
@@ -147,9 +147,14 @@ export function App() {
         )}
         {tab !== 'home' && (
           <Suspense fallback={<TabFallback />}>
-            {tab === 'workouts' && <WorkoutsPage onStartSession={handleStartSession} />}
+            {tab === 'workouts' && (
+              <WorkoutsPage
+                onStartSession={handleStartSession}
+                onGoToCalendar={() => setTab('calendar')}
+              />
+            )}
             {tab === 'progress' && <ProgressPage />}
-            {tab === 'history' && <HistoryPage onOpenSession={(id) => setActiveSessionId(id)} />}
+            {tab === 'calendar' && <CalendarPage onStartSession={handleStartSession} />}
             {tab === 'settings' && (
               <SettingsPage
                 user={user}
@@ -171,7 +176,7 @@ export function App() {
           ['home', 'Home', Home],
           ['workouts', 'Workouts', Dumbbell],
           ['progress', 'Progress', TrendingUp],
-          ['history', 'History', History],
+          ['calendar', 'Calendar', CalendarDays],
           ['settings', 'Settings', Settings],
         ] as const;
         const activeIdx = Math.max(
