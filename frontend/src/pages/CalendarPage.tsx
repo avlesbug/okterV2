@@ -163,6 +163,9 @@ export function CalendarPage({ onStartSession }: Props) {
   const carouselRef = useRef<HTMLDivElement>(null);
   const recenteringRef = useRef(false);
   const reanchorTimerRef = useRef<number | null>(null);
+  const arrowScrollTimerRef = useRef<number | null>(null);
+  const programmaticTargetRef = useRef<number | null>(null);
+  const programmaticUnlockTimerRef = useRef<number | null>(null);
   const activeOffsetRef = useRef(0);
   activeOffsetRef.current = activeOffset;
 
@@ -330,41 +333,83 @@ export function CalendarPage({ onStartSession }: Props) {
 
   useEffect(() => {
     return () => {
-      if (reanchorTimerRef.current !== null) {
-        window.clearTimeout(reanchorTimerRef.current);
-      }
+      if (reanchorTimerRef.current !== null) window.clearTimeout(reanchorTimerRef.current);
+      if (arrowScrollTimerRef.current !== null) window.clearTimeout(arrowScrollTimerRef.current);
+      if (programmaticUnlockTimerRef.current !== null) window.clearTimeout(programmaticUnlockTimerRef.current);
     };
   }, []);
 
   const selectedDayItems = itemsByDate.get(selectedDate) ?? [];
 
+  function cancelProgrammaticScroll() {
+    programmaticTargetRef.current = null;
+    if (arrowScrollTimerRef.current !== null) {
+      window.clearTimeout(arrowScrollTimerRef.current);
+      arrowScrollTimerRef.current = null;
+    }
+    if (programmaticUnlockTimerRef.current !== null) {
+      window.clearTimeout(programmaticUnlockTimerRef.current);
+      programmaticUnlockTimerRef.current = null;
+    }
+  }
+
   function scrollToOffset(nextOffset: number, smooth = true) {
     const clamped = Math.max(-WINDOW_HALF, Math.min(WINDOW_HALF, nextOffset));
+    activeOffsetRef.current = clamped;
     setActiveOffset(clamped);
-    const el = carouselRef.current;
-    if (viewMode === 'grid' && el && el.clientWidth > 0) {
-      el.scrollTo({
-        left: (WINDOW_HALF + clamped) * el.clientWidth,
-        behavior: smooth ? 'smooth' : 'auto',
-      });
+
+    if (viewMode !== 'grid') return;
+
+    // Lock out handleCarouselScroll from overwriting activeOffset during rapid arrow taps,
+    // and let the calendar glide smoothly to catch up once clicking pauses.
+    programmaticTargetRef.current = clamped;
+    if (arrowScrollTimerRef.current !== null) {
+      window.clearTimeout(arrowScrollTimerRef.current);
     }
+    if (programmaticUnlockTimerRef.current !== null) {
+      window.clearTimeout(programmaticUnlockTimerRef.current);
+    }
+
+    arrowScrollTimerRef.current = window.setTimeout(() => {
+      arrowScrollTimerRef.current = null;
+      const el = carouselRef.current;
+      if (!el || el.clientWidth <= 0) {
+        programmaticTargetRef.current = null;
+        return;
+      }
+      const targetLeft = (WINDOW_HALF + clamped) * el.clientWidth;
+      const jumpMonths = Math.abs(el.scrollLeft - targetLeft) / el.clientWidth;
+      el.scrollTo({
+        left: targetLeft,
+        // Use smooth glide for 1-3 month jumps, instant snap for big multi-month jumps
+        behavior: smooth && jumpMonths <= 3.5 ? 'smooth' : 'auto',
+      });
+      programmaticUnlockTimerRef.current = window.setTimeout(() => {
+        programmaticTargetRef.current = null;
+      }, 450);
+    }, smooth ? 80 : 0);
   }
 
   function commitMonthDelta(delta: -1 | 1) {
     const nextOffset = activeOffsetRef.current + delta;
     if (Math.abs(nextOffset) >= WINDOW_HALF - 1) {
+      cancelProgrammaticScroll();
       const target = addMonths(anchorYM.year, anchorYM.month, nextOffset);
+      activeOffsetRef.current = 0;
       setActiveOffset(0);
       setAnchorYM(target);
       return;
     }
+    activeOffsetRef.current = nextOffset;
     setActiveOffset(nextOffset);
   }
 
   function shiftMonth(delta: -1 | 1) {
     const nextOffset = activeOffsetRef.current + delta;
     if (Math.abs(nextOffset) >= WINDOW_HALF - 1) {
+      cancelProgrammaticScroll();
       const target = addMonths(anchorYM.year, anchorYM.month, nextOffset);
+      activeOffsetRef.current = 0;
       setActiveOffset(0);
       setAnchorYM(target);
       return;
@@ -377,9 +422,23 @@ export function CalendarPage({ onStartSession }: Props) {
     const el = carouselRef.current;
     if (!el || el.clientWidth <= 0) return;
 
+    // Ignore intermediate frames while a programmatic arrow-click scroll is catching up
+    if (programmaticTargetRef.current !== null) {
+      const targetLeft = (WINDOW_HALF + programmaticTargetRef.current) * el.clientWidth;
+      if (Math.abs(el.scrollLeft - targetLeft) <= 2) {
+        programmaticTargetRef.current = null;
+        if (programmaticUnlockTimerRef.current !== null) {
+          window.clearTimeout(programmaticUnlockTimerRef.current);
+          programmaticUnlockTimerRef.current = null;
+        }
+      }
+      return;
+    }
+
     const idx = Math.round(el.scrollLeft / el.clientWidth);
     const nextOffset = Math.max(-WINDOW_HALF, Math.min(WINDOW_HALF, idx - WINDOW_HALF));
     if (nextOffset !== activeOffsetRef.current) {
+      activeOffsetRef.current = nextOffset;
       setActiveOffset(nextOffset);
     }
 
@@ -389,12 +448,13 @@ export function CalendarPage({ onStartSession }: Props) {
     }
     if (Math.abs(nextOffset) >= WINDOW_HALF - 2) {
       reanchorTimerRef.current = window.setTimeout(() => {
-        if (recenteringRef.current) return;
+        if (recenteringRef.current || programmaticTargetRef.current !== null) return;
         const cur = carouselRef.current;
         if (!cur || cur.clientWidth <= 0) return;
         const settledOffset = Math.round(cur.scrollLeft / cur.clientWidth) - WINDOW_HALF;
         if (Math.abs(settledOffset) >= WINDOW_HALF - 2) {
           const target = addMonths(anchorYM.year, anchorYM.month, settledOffset);
+          activeOffsetRef.current = 0;
           setActiveOffset(0);
           setAnchorYM(target);
         }
@@ -840,6 +900,8 @@ export function CalendarPage({ onStartSession }: Props) {
             <div
               ref={carouselRef}
               onScroll={handleCarouselScroll}
+              onTouchStart={cancelProgrammaticScroll}
+              onWheel={cancelProgrammaticScroll}
               className="flex overflow-x-auto snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               style={{ WebkitOverflowScrolling: 'touch' }}
             >
