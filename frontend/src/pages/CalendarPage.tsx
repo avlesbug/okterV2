@@ -43,6 +43,8 @@ const MONTH_NAMES = [
 ];
 
 const WEEKDAY_HEADERS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const WINDOW_HALF = 12; // 25 continuous months (-12 .. +12) for fast multi-month flicking
+const WINDOW_OFFSETS = Array.from({ length: WINDOW_HALF * 2 + 1 }, (_, i) => i - WINDOW_HALF);
 
 function toIsoDate(year: number, month: number, day: number): string {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -125,18 +127,30 @@ export function CalendarPage({ onStartSession }: Props) {
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [rulesExpanded, setRulesExpanded] = useState(false);
-  const [calYear, setCalYear] = useState(now.getFullYear());
-  const [calMonth, setCalMonth] = useState(now.getMonth() + 1);
+  const [anchorYM, setAnchorYM] = useState<{ year: number; month: number }>(() => ({
+    year: now.getFullYear(),
+    month: now.getMonth() + 1,
+  }));
+  const [activeOffset, setActiveOffset] = useState(0);
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
 
-  const [calItems, setCalItems] = useState<CalendarItem[]>([]);
+  const currentYM = useMemo(
+    () => addMonths(anchorYM.year, anchorYM.month, activeOffset),
+    [anchorYM.year, anchorYM.month, activeOffset],
+  );
+  const calYear = currentYM.year;
+  const calMonth = currentYM.month;
+  const currentMonthKey = monthKey(calYear, calMonth);
+
   const [monthCache, setMonthCache] = useState<Record<string, CalendarItem[]>>({});
   const monthCacheRef = useRef<Record<string, CalendarItem[]>>({});
+  const inflightMonthsRef = useRef<Set<string>>(new Set());
+  const [loadingMonths, setLoadingMonths] = useState<Record<string, boolean>>({});
   const [schedules, setSchedules] = useState<WorkoutSchedule[]>([]);
+  const schedulesLoadedRef = useRef(false);
   const [allGarminWorkouts, setAllGarminWorkouts] = useState<GarminWorkoutSummary[]>([]);
   const [localTemplates, setLocalTemplates] = useState<LocalTemplate[]>([]);
 
-  const [calLoading, setCalLoading] = useState(true);
   const [syncingGarminSchedules, setSyncingGarminSchedules] = useState(false);
   const [deletingScheduleId, setDeletingScheduleId] = useState<number | null>(null);
   const [deletingCalendarKey, setDeletingCalendarKey] = useState<string | null>(null);
@@ -145,11 +159,12 @@ export function CalendarPage({ onStartSession }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Horizontal 3-month scroll-snap carousel state
+  // Horizontal 25-month scroll-snap carousel state
   const carouselRef = useRef<HTMLDivElement>(null);
   const recenteringRef = useRef(false);
-  const scrollSettleTimerRef = useRef<number | null>(null);
-  const [visibleOffset, setVisibleOffset] = useState<-1 | 0 | 1>(0);
+  const reanchorTimerRef = useRef<number | null>(null);
+  const activeOffsetRef = useRef(0);
+  activeOffsetRef.current = activeOffset;
 
   // Touch swipe tracking for Month List view
   const listTouchRef = useRef<{ x: number; y: number } | null>(null);
@@ -160,6 +175,9 @@ export function CalendarPage({ onStartSession }: Props) {
   const [scheduleDefaultDate, setScheduleDefaultDate] = useState<string | null>(null);
   const [detail, setDetail] = useState<WorkoutDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  const calItems = monthCache[currentMonthKey] ?? [];
+  const calLoading = Boolean(loadingMonths[currentMonthKey]) && !(currentMonthKey in monthCache);
 
   function cacheMonth(y: number, m: number, items: CalendarItem[]) {
     const key = monthKey(y, m);
@@ -172,45 +190,55 @@ export function CalendarPage({ onStartSession }: Props) {
     setMonthCache({});
   }
 
-  async function prefetchMonth(y: number, m: number) {
+  async function fetchMonthOnly(y: number, m: number, force = false) {
     const key = monthKey(y, m);
-    if (monthCacheRef.current[key]) return;
+    if (!force && (monthCacheRef.current[key] || inflightMonthsRef.current.has(key))) {
+      return;
+    }
+    inflightMonthsRef.current.add(key);
+    setLoadingMonths((prev) => ({ ...prev, [key]: true }));
     try {
       const res = await api.calendar(y, m);
       cacheMonth(y, m, res.items);
+      if (res.garmin_error && key === monthKey(calYear, calMonth)) {
+        setError(res.garmin_error);
+      }
+    } catch (err) {
+      if (key === monthKey(calYear, calMonth) && !monthCacheRef.current[key]) {
+        setError(err instanceof Error ? err.message : 'Failed to load calendar');
+      }
+    } finally {
+      inflightMonthsRef.current.delete(key);
+      setLoadingMonths((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  }
+
+  async function loadSchedules() {
+    try {
+      const schedList = await api.listSchedules();
+      schedulesLoadedRef.current = true;
+      setSchedules(schedList);
     } catch {
-      // Silent background prefetch
+      // Non-blocking
     }
   }
 
   async function loadCalendar(y: number, m: number, opts?: { force?: boolean }) {
-    const key = monthKey(y, m);
-    const cached = !opts?.force ? monthCacheRef.current[key] : undefined;
-    if (cached) {
-      setCalItems(cached);
-      setCalLoading(false);
-    } else {
-      setCalLoading(true);
-    }
     setError(null);
-    try {
-      const [res, schedList] = await Promise.all([api.calendar(y, m), api.listSchedules().catch(() => [])]);
-      cacheMonth(y, m, res.items);
-      setCalItems(res.items);
-      setSchedules(schedList);
-      if (res.garmin_error) setError(res.garmin_error);
-
-      // Quietly pre-load adjacent months so horizontal swiping renders dots instantaneously
-      const prev = addMonths(y, m, -1);
-      const next = addMonths(y, m, 1);
-      prefetchMonth(prev.year, prev.month);
-      prefetchMonth(next.year, next.month);
-    } catch (err) {
-      if (!cached) setCalItems([]);
-      setError(err instanceof Error ? err.message : 'Failed to load calendar');
-    } finally {
-      setCalLoading(false);
-    }
+    await Promise.all([
+      fetchMonthOnly(y, m, Boolean(opts?.force)),
+      opts?.force || !schedulesLoadedRef.current ? loadSchedules() : Promise.resolve(),
+    ]);
+    // Quietly pre-load adjacent months in the background
+    const prev = addMonths(y, m, -1);
+    const next = addMonths(y, m, 1);
+    fetchMonthOnly(prev.year, prev.month, false);
+    fetchMonthOnly(next.year, next.month, false);
   }
 
   async function loadSchedulableWorkouts() {
@@ -223,45 +251,40 @@ export function CalendarPage({ onStartSession }: Props) {
     }
   }
 
+  // Debounce fetching when rapidly flicking across months so intermediate months don't block or queue network requests
   useEffect(() => {
-    loadCalendar(calYear, calMonth);
+    const key = monthKey(calYear, calMonth);
+    const alreadyCached = Boolean(monthCacheRef.current[key]);
+    const delay = alreadyCached ? 0 : 140;
+    const timer = window.setTimeout(() => {
+      loadCalendar(calYear, calMonth);
+    }, delay);
+    return () => window.clearTimeout(timer);
   }, [calYear, calMonth]);
 
   useEffect(() => {
     loadSchedulableWorkouts();
   }, []);
 
-  const prevYM = useMemo(() => addMonths(calYear, calMonth, -1), [calYear, calMonth]);
-  const nextYM = useMemo(() => addMonths(calYear, calMonth, 1), [calYear, calMonth]);
-
+  // Build 25 lightweight month panels around anchorYM for uninterrupted native horizontal scrolling
   const slides = useMemo(
-    () => [
-      {
-        year: prevYM.year,
-        month: prevYM.month,
-        key: monthKey(prevYM.year, prevYM.month),
-        cells: buildMonthCells(prevYM.year, prevYM.month),
-        byDate: groupByDate(monthCache[monthKey(prevYM.year, prevYM.month)] ?? []),
-      },
-      {
-        year: calYear,
-        month: calMonth,
-        key: monthKey(calYear, calMonth),
-        cells: buildMonthCells(calYear, calMonth),
-        byDate: groupByDate(monthCache[monthKey(calYear, calMonth)] ?? calItems),
-      },
-      {
-        year: nextYM.year,
-        month: nextYM.month,
-        key: monthKey(nextYM.year, nextYM.month),
-        cells: buildMonthCells(nextYM.year, nextYM.month),
-        byDate: groupByDate(monthCache[monthKey(nextYM.year, nextYM.month)] ?? []),
-      },
-    ],
-    [prevYM, nextYM, calYear, calMonth, monthCache, calItems],
+    () =>
+      WINDOW_OFFSETS.map((offset) => {
+        const ym = addMonths(anchorYM.year, anchorYM.month, offset);
+        const key = monthKey(ym.year, ym.month);
+        return {
+          offset,
+          year: ym.year,
+          month: ym.month,
+          key,
+          cells: buildMonthCells(ym.year, ym.month),
+          byDate: groupByDate(monthCache[key] ?? []),
+        };
+      }),
+    [anchorYM.year, anchorYM.month, monthCache],
   );
 
-  const itemsByDate = slides[1].byDate;
+  const itemsByDate = slides[WINDOW_HALF + activeOffset]?.byDate ?? groupByDate(calItems);
 
   // Keep selectedDate inside the currently viewed month
   useEffect(() => {
@@ -274,21 +297,20 @@ export function CalendarPage({ onStartSession }: Props) {
     }
   }, [calYear, calMonth, selectedDate, todayIso]);
 
-  // Snap the 3-month horizontal carousel invisibly back to the center slide whenever the month updates
+  // Align carousel to current slide on initial mount, view switch, or invisible edge re-anchor
   useLayoutEffect(() => {
     if (viewMode !== 'grid') return;
     const el = carouselRef.current;
     if (!el || el.clientWidth <= 0) return;
     recenteringRef.current = true;
-    el.scrollLeft = el.clientWidth;
-    setVisibleOffset(0);
+    el.scrollLeft = (WINDOW_HALF + activeOffsetRef.current) * el.clientWidth;
     const raf = requestAnimationFrame(() => {
       recenteringRef.current = false;
     });
     return () => cancelAnimationFrame(raf);
-  }, [calYear, calMonth, viewMode]);
+  }, [anchorYM.year, anchorYM.month, viewMode]);
 
-  // Keep center slide aligned across orientation changes / window resizes
+  // Keep current slide aligned across orientation changes / window resizes
   useEffect(() => {
     if (viewMode !== 'grid') return;
     const el = carouselRef.current;
@@ -296,7 +318,7 @@ export function CalendarPage({ onStartSession }: Props) {
     const ro = new ResizeObserver(() => {
       if (el.clientWidth > 0) {
         recenteringRef.current = true;
-        el.scrollLeft = el.clientWidth;
+        el.scrollLeft = (WINDOW_HALF + activeOffsetRef.current) * el.clientWidth;
         requestAnimationFrame(() => {
           recenteringRef.current = false;
         });
@@ -308,27 +330,46 @@ export function CalendarPage({ onStartSession }: Props) {
 
   useEffect(() => {
     return () => {
-      if (scrollSettleTimerRef.current !== null) {
-        window.clearTimeout(scrollSettleTimerRef.current);
+      if (reanchorTimerRef.current !== null) {
+        window.clearTimeout(reanchorTimerRef.current);
       }
     };
   }, []);
 
   const selectedDayItems = itemsByDate.get(selectedDate) ?? [];
 
+  function scrollToOffset(nextOffset: number, smooth = true) {
+    const clamped = Math.max(-WINDOW_HALF, Math.min(WINDOW_HALF, nextOffset));
+    setActiveOffset(clamped);
+    const el = carouselRef.current;
+    if (viewMode === 'grid' && el && el.clientWidth > 0) {
+      el.scrollTo({
+        left: (WINDOW_HALF + clamped) * el.clientWidth,
+        behavior: smooth ? 'smooth' : 'auto',
+      });
+    }
+  }
+
   function commitMonthDelta(delta: -1 | 1) {
-    const target = addMonths(calYear, calMonth, delta);
-    setCalYear(target.year);
-    setCalMonth(target.month);
+    const nextOffset = activeOffsetRef.current + delta;
+    if (Math.abs(nextOffset) >= WINDOW_HALF - 1) {
+      const target = addMonths(anchorYM.year, anchorYM.month, nextOffset);
+      setActiveOffset(0);
+      setAnchorYM(target);
+      return;
+    }
+    setActiveOffset(nextOffset);
   }
 
   function shiftMonth(delta: -1 | 1) {
-    if (viewMode === 'grid' && carouselRef.current && carouselRef.current.clientWidth > 0) {
-      const w = carouselRef.current.clientWidth;
-      carouselRef.current.scrollTo({ left: delta < 0 ? 0 : w * 2, behavior: 'smooth' });
+    const nextOffset = activeOffsetRef.current + delta;
+    if (Math.abs(nextOffset) >= WINDOW_HALF - 1) {
+      const target = addMonths(anchorYM.year, anchorYM.month, nextOffset);
+      setActiveOffset(0);
+      setAnchorYM(target);
       return;
     }
-    commitMonthDelta(delta);
+    scrollToOffset(nextOffset, true);
   }
 
   function handleCarouselScroll() {
@@ -336,34 +377,42 @@ export function CalendarPage({ onStartSession }: Props) {
     const el = carouselRef.current;
     if (!el || el.clientWidth <= 0) return;
 
-    const w = el.clientWidth;
-    const idx = Math.round(el.scrollLeft / w);
-    const offset = (idx === 0 ? -1 : idx === 2 ? 1 : 0) as -1 | 0 | 1;
-    if (offset !== visibleOffset) {
-      setVisibleOffset(offset);
+    const idx = Math.round(el.scrollLeft / el.clientWidth);
+    const nextOffset = Math.max(-WINDOW_HALF, Math.min(WINDOW_HALF, idx - WINDOW_HALF));
+    if (nextOffset !== activeOffsetRef.current) {
+      setActiveOffset(nextOffset);
     }
 
-    if (scrollSettleTimerRef.current !== null) {
-      window.clearTimeout(scrollSettleTimerRef.current);
+    // Only silently re-anchor if user gets near either edge of the 25-month strip
+    if (reanchorTimerRef.current !== null) {
+      window.clearTimeout(reanchorTimerRef.current);
     }
-    scrollSettleTimerRef.current = window.setTimeout(() => {
-      if (recenteringRef.current) return;
-      const cur = carouselRef.current;
-      if (!cur || cur.clientWidth <= 0) return;
-      const settledIdx = Math.round(cur.scrollLeft / cur.clientWidth);
-      if (settledIdx === 0) {
-        commitMonthDelta(-1);
-      } else if (settledIdx === 2) {
-        commitMonthDelta(1);
-      }
-    }, 110);
+    if (Math.abs(nextOffset) >= WINDOW_HALF - 2) {
+      reanchorTimerRef.current = window.setTimeout(() => {
+        if (recenteringRef.current) return;
+        const cur = carouselRef.current;
+        if (!cur || cur.clientWidth <= 0) return;
+        const settledOffset = Math.round(cur.scrollLeft / cur.clientWidth) - WINDOW_HALF;
+        if (Math.abs(settledOffset) >= WINDOW_HALF - 2) {
+          const target = addMonths(anchorYM.year, anchorYM.month, settledOffset);
+          setActiveOffset(0);
+          setAnchorYM(target);
+        }
+      }, 260);
+    }
   }
 
   function jumpToToday() {
     const d = new Date();
-    setCalYear(d.getFullYear());
-    setCalMonth(d.getMonth() + 1);
+    const target = { year: d.getFullYear(), month: d.getMonth() + 1 };
+    const diff = (target.year - anchorYM.year) * 12 + (target.month - anchorYM.month);
     setSelectedDate(getTodayIso());
+    if (Math.abs(diff) <= WINDOW_HALF - 2) {
+      scrollToOffset(diff, true);
+    } else {
+      setActiveOffset(0);
+      setAnchorYM(target);
+    }
   }
 
   function openScheduleModal(target: SchedulableTarget | null, defaultDate?: string | null) {
@@ -734,8 +783,7 @@ export function CalendarPage({ onStartSession }: Props) {
 
       {/* Month Switcher Bar (updates live mid-swipe!) */}
       {(() => {
-        const displayYM = visibleOffset === 0 ? { year: calYear, month: calMonth } : addMonths(calYear, calMonth, visibleOffset);
-        const displayIsCurrent = displayYM.year === now.getFullYear() && displayYM.month === now.getMonth() + 1;
+        const displayIsCurrent = calYear === now.getFullYear() && calMonth === now.getMonth() + 1;
         return (
           <div className="flex items-center justify-between rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5">
             <button
@@ -750,7 +798,7 @@ export function CalendarPage({ onStartSession }: Props) {
             <div className="flex items-center gap-2">
               <CalendarIcon className="w-4 h-4 text-emerald-400" />
               <span className="font-semibold text-sm text-white">
-                {MONTH_NAMES[displayYM.month - 1]} {displayYM.year}
+                {MONTH_NAMES[calMonth - 1]} {calYear}
               </span>
               {!displayIsCurrent && (
                 <button
@@ -775,7 +823,7 @@ export function CalendarPage({ onStartSession }: Props) {
         );
       })()}
 
-      {/* Full Calendar Grid View (native horizontal scroll-snap across months) */}
+      {/* Full Calendar Grid View (25-month continuous horizontal scroll-snap strip) */}
       {viewMode === 'grid' && (
         <div className="space-y-3">
           <div className="rounded-3xl bg-zinc-900 border border-zinc-800 p-3.5 space-y-2 overflow-hidden">
@@ -788,7 +836,7 @@ export function CalendarPage({ onStartSession }: Props) {
               ))}
             </div>
 
-            {/* 3-panel horizontal scroll-snap track: Prev | Current | Next */}
+            {/* 25-panel continuous horizontal scroll-snap track (zero recenter lockout) */}
             <div
               ref={carouselRef}
               onScroll={handleCarouselScroll}
@@ -798,7 +846,7 @@ export function CalendarPage({ onStartSession }: Props) {
               {slides.map((slide) => (
                 <div
                   key={slide.key}
-                  className="w-full shrink-0 snap-center snap-always grid grid-cols-7 gap-1 content-start"
+                  className="w-full shrink-0 snap-center grid grid-cols-7 gap-1 content-start"
                 >
                   {slide.cells.map((cell, idx) => {
                     if (!cell.iso || cell.day === null) {
