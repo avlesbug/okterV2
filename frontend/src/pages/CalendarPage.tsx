@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar as CalendarIcon,
   CalendarDays,
@@ -85,6 +85,40 @@ function itemCategory(item: CalendarItem): 'activity' | 'workout' | 'event' {
   return 'workout';
 }
 
+function addMonths(year: number, month: number, delta: number): { year: number; month: number } {
+  const total = year * 12 + (month - 1) + delta;
+  return {
+    year: Math.floor(total / 12),
+    month: (((total % 12) + 12) % 12) + 1,
+  };
+}
+
+function monthKey(year: number, month: number): string {
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+function buildMonthCells(year: number, month: number): Array<{ iso: string | null; day: number | null }> {
+  const firstDay = new Date(year, month - 1, 1);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const startOffset = (firstDay.getDay() + 6) % 7; // Mon=0 .. Sun=6
+  const cells: Array<{ iso: string | null; day: number | null }> = [];
+  for (let i = 0; i < startOffset; i++) cells.push({ iso: null, day: null });
+  for (let d = 1; d <= daysInMonth; d++) cells.push({ iso: toIsoDate(year, month, d), day: d });
+  while (cells.length % 7 !== 0) cells.push({ iso: null, day: null });
+  return cells;
+}
+
+function groupByDate(items: CalendarItem[]): Map<string, CalendarItem[]> {
+  const map = new Map<string, CalendarItem[]>();
+  for (const item of items) {
+    if (!item.date) continue;
+    const list = map.get(item.date);
+    if (list) list.push(item);
+    else map.set(item.date, [item]);
+  }
+  return map;
+}
+
 export function CalendarPage({ onStartSession }: Props) {
   const now = new Date();
   const todayIso = getTodayIso();
@@ -96,6 +130,8 @@ export function CalendarPage({ onStartSession }: Props) {
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
 
   const [calItems, setCalItems] = useState<CalendarItem[]>([]);
+  const [monthCache, setMonthCache] = useState<Record<string, CalendarItem[]>>({});
+  const monthCacheRef = useRef<Record<string, CalendarItem[]>>({});
   const [schedules, setSchedules] = useState<WorkoutSchedule[]>([]);
   const [allGarminWorkouts, setAllGarminWorkouts] = useState<GarminWorkoutSummary[]>([]);
   const [localTemplates, setLocalTemplates] = useState<LocalTemplate[]>([]);
@@ -109,6 +145,15 @@ export function CalendarPage({ onStartSession }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Horizontal 3-month scroll-snap carousel state
+  const carouselRef = useRef<HTMLDivElement>(null);
+  const recenteringRef = useRef(false);
+  const scrollSettleTimerRef = useRef<number | null>(null);
+  const [visibleOffset, setVisibleOffset] = useState<-1 | 0 | 1>(0);
+
+  // Touch swipe tracking for Month List view
+  const listTouchRef = useRef<{ x: number; y: number } | null>(null);
+
   // Modals
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [scheduleTarget, setScheduleTarget] = useState<SchedulableTarget | null>(null);
@@ -116,16 +161,52 @@ export function CalendarPage({ onStartSession }: Props) {
   const [detail, setDetail] = useState<WorkoutDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  async function loadCalendar(y: number, m: number) {
-    setCalLoading(true);
+  function cacheMonth(y: number, m: number, items: CalendarItem[]) {
+    const key = monthKey(y, m);
+    monthCacheRef.current = { ...monthCacheRef.current, [key]: items };
+    setMonthCache(monthCacheRef.current);
+  }
+
+  function clearMonthCache() {
+    monthCacheRef.current = {};
+    setMonthCache({});
+  }
+
+  async function prefetchMonth(y: number, m: number) {
+    const key = monthKey(y, m);
+    if (monthCacheRef.current[key]) return;
+    try {
+      const res = await api.calendar(y, m);
+      cacheMonth(y, m, res.items);
+    } catch {
+      // Silent background prefetch
+    }
+  }
+
+  async function loadCalendar(y: number, m: number, opts?: { force?: boolean }) {
+    const key = monthKey(y, m);
+    const cached = !opts?.force ? monthCacheRef.current[key] : undefined;
+    if (cached) {
+      setCalItems(cached);
+      setCalLoading(false);
+    } else {
+      setCalLoading(true);
+    }
     setError(null);
     try {
       const [res, schedList] = await Promise.all([api.calendar(y, m), api.listSchedules().catch(() => [])]);
+      cacheMonth(y, m, res.items);
       setCalItems(res.items);
       setSchedules(schedList);
       if (res.garmin_error) setError(res.garmin_error);
+
+      // Quietly pre-load adjacent months so horizontal swiping renders dots instantaneously
+      const prev = addMonths(y, m, -1);
+      const next = addMonths(y, m, 1);
+      prefetchMonth(prev.year, prev.month);
+      prefetchMonth(next.year, next.month);
     } catch (err) {
-      setCalItems([]);
+      if (!cached) setCalItems([]);
       setError(err instanceof Error ? err.message : 'Failed to load calendar');
     } finally {
       setCalLoading(false);
@@ -150,38 +231,37 @@ export function CalendarPage({ onStartSession }: Props) {
     loadSchedulableWorkouts();
   }, []);
 
-  // Group items by YYYY-MM-DD for the month grid & selected day view
-  const itemsByDate = useMemo(() => {
-    const map = new Map<string, CalendarItem[]>();
-    for (const item of calItems) {
-      const d = item.date;
-      if (!d) continue;
-      const list = map.get(d);
-      if (list) list.push(item);
-      else map.set(d, [item]);
-    }
-    return map;
-  }, [calItems]);
+  const prevYM = useMemo(() => addMonths(calYear, calMonth, -1), [calYear, calMonth]);
+  const nextYM = useMemo(() => addMonths(calYear, calMonth, 1), [calYear, calMonth]);
 
-  // Build Monday-first grid cells for (calYear, calMonth)
-  const monthGrid = useMemo(() => {
-    const firstDay = new Date(calYear, calMonth - 1, 1);
-    const daysInMonth = new Date(calYear, calMonth, 0).getDate();
-    // JS getDay(): 0=Sun..6=Sat -> convert to Mon=0..Sun=6
-    const startOffset = (firstDay.getDay() + 6) % 7;
+  const slides = useMemo(
+    () => [
+      {
+        year: prevYM.year,
+        month: prevYM.month,
+        key: monthKey(prevYM.year, prevYM.month),
+        cells: buildMonthCells(prevYM.year, prevYM.month),
+        byDate: groupByDate(monthCache[monthKey(prevYM.year, prevYM.month)] ?? []),
+      },
+      {
+        year: calYear,
+        month: calMonth,
+        key: monthKey(calYear, calMonth),
+        cells: buildMonthCells(calYear, calMonth),
+        byDate: groupByDate(monthCache[monthKey(calYear, calMonth)] ?? calItems),
+      },
+      {
+        year: nextYM.year,
+        month: nextYM.month,
+        key: monthKey(nextYM.year, nextYM.month),
+        cells: buildMonthCells(nextYM.year, nextYM.month),
+        byDate: groupByDate(monthCache[monthKey(nextYM.year, nextYM.month)] ?? []),
+      },
+    ],
+    [prevYM, nextYM, calYear, calMonth, monthCache, calItems],
+  );
 
-    const cells: Array<{ iso: string | null; day: number | null }> = [];
-    for (let i = 0; i < startOffset; i++) {
-      cells.push({ iso: null, day: null });
-    }
-    for (let d = 1; d <= daysInMonth; d++) {
-      cells.push({ iso: toIsoDate(calYear, calMonth, d), day: d });
-    }
-    while (cells.length % 7 !== 0) {
-      cells.push({ iso: null, day: null });
-    }
-    return cells;
-  }, [calYear, calMonth]);
+  const itemsByDate = slides[1].byDate;
 
   // Keep selectedDate inside the currently viewed month
   useEffect(() => {
@@ -194,20 +274,89 @@ export function CalendarPage({ onStartSession }: Props) {
     }
   }, [calYear, calMonth, selectedDate, todayIso]);
 
+  // Snap the 3-month horizontal carousel invisibly back to the center slide whenever the month updates
+  useLayoutEffect(() => {
+    if (viewMode !== 'grid') return;
+    const el = carouselRef.current;
+    if (!el || el.clientWidth <= 0) return;
+    recenteringRef.current = true;
+    el.scrollLeft = el.clientWidth;
+    setVisibleOffset(0);
+    const raf = requestAnimationFrame(() => {
+      recenteringRef.current = false;
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [calYear, calMonth, viewMode]);
+
+  // Keep center slide aligned across orientation changes / window resizes
+  useEffect(() => {
+    if (viewMode !== 'grid') return;
+    const el = carouselRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth > 0) {
+        recenteringRef.current = true;
+        el.scrollLeft = el.clientWidth;
+        requestAnimationFrame(() => {
+          recenteringRef.current = false;
+        });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewMode]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSettleTimerRef.current !== null) {
+        window.clearTimeout(scrollSettleTimerRef.current);
+      }
+    };
+  }, []);
+
   const selectedDayItems = itemsByDate.get(selectedDate) ?? [];
 
-  function shiftMonth(delta: number) {
-    let m = calMonth + delta;
-    let y = calYear;
-    if (m < 1) {
-      m = 12;
-      y -= 1;
-    } else if (m > 12) {
-      m = 1;
-      y += 1;
+  function commitMonthDelta(delta: -1 | 1) {
+    const target = addMonths(calYear, calMonth, delta);
+    setCalYear(target.year);
+    setCalMonth(target.month);
+  }
+
+  function shiftMonth(delta: -1 | 1) {
+    if (viewMode === 'grid' && carouselRef.current && carouselRef.current.clientWidth > 0) {
+      const w = carouselRef.current.clientWidth;
+      carouselRef.current.scrollTo({ left: delta < 0 ? 0 : w * 2, behavior: 'smooth' });
+      return;
     }
-    setCalYear(y);
-    setCalMonth(m);
+    commitMonthDelta(delta);
+  }
+
+  function handleCarouselScroll() {
+    if (recenteringRef.current) return;
+    const el = carouselRef.current;
+    if (!el || el.clientWidth <= 0) return;
+
+    const w = el.clientWidth;
+    const idx = Math.round(el.scrollLeft / w);
+    const offset = (idx === 0 ? -1 : idx === 2 ? 1 : 0) as -1 | 0 | 1;
+    if (offset !== visibleOffset) {
+      setVisibleOffset(offset);
+    }
+
+    if (scrollSettleTimerRef.current !== null) {
+      window.clearTimeout(scrollSettleTimerRef.current);
+    }
+    scrollSettleTimerRef.current = window.setTimeout(() => {
+      if (recenteringRef.current) return;
+      const cur = carouselRef.current;
+      if (!cur || cur.clientWidth <= 0) return;
+      const settledIdx = Math.round(cur.scrollLeft / cur.clientWidth);
+      if (settledIdx === 0) {
+        commitMonthDelta(-1);
+      } else if (settledIdx === 2) {
+        commitMonthDelta(1);
+      }
+    }, 110);
   }
 
   function jumpToToday() {
@@ -287,7 +436,8 @@ export function CalendarPage({ onStartSession }: Props) {
       } else {
         setNotice(`Deleted schedule "${title}".`);
       }
-      await loadCalendar(calYear, calMonth);
+      clearMonthCache();
+      await loadCalendar(calYear, calMonth, { force: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not delete schedule');
     } finally {
@@ -312,7 +462,8 @@ export function CalendarPage({ onStartSession }: Props) {
         await api.unscheduleGarminCalendarItem(item.id);
         clearHomeDashboardCache();
         setNotice(`Removed "${item.title}" (${item.date}) from Garmin calendar.`);
-        await loadCalendar(calYear, calMonth);
+        clearMonthCache();
+      await loadCalendar(calYear, calMonth, { force: true });
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Could not remove workout from Garmin calendar');
       } finally {
@@ -422,7 +573,6 @@ export function CalendarPage({ onStartSession }: Props) {
     );
   }
 
-  const isCurrentMonth = calYear === now.getFullYear() && calMonth === now.getMonth() + 1;
   const isSelectedDatePast = selectedDate < todayIso;
 
   return (
@@ -433,7 +583,10 @@ export function CalendarPage({ onStartSession }: Props) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => loadCalendar(calYear, calMonth)}
+            onClick={() => {
+              clearMonthCache();
+              loadCalendar(calYear, calMonth, { force: true });
+            }}
             className="p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white"
             aria-label="Refresh calendar"
           >
@@ -521,7 +674,8 @@ export function CalendarPage({ onStartSession }: Props) {
                               ? `Added ${res.pushed_count} upcoming workout${res.pushed_count === 1 ? '' : 's'} to Garmin Connect.`
                               : 'Garmin calendar is already synced 4 weeks ahead.'),
                         );
-                        await loadCalendar(calYear, calMonth);
+                        clearMonthCache();
+      await loadCalendar(calYear, calMonth, { force: true });
                       } catch (err) {
                         setError(err instanceof Error ? err.message : 'Garmin schedule sync failed');
                       } finally {
@@ -578,48 +732,54 @@ export function CalendarPage({ onStartSession }: Props) {
         </div>
       )}
 
-      {/* Month Switcher Bar */}
-      <div className="flex items-center justify-between rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5">
-        <button
-          type="button"
-          onClick={() => shiftMonth(-1)}
-          className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-300"
-          aria-label="Previous month"
-        >
-          <ChevronLeft className="w-5 h-5" />
-        </button>
-
-        <div className="flex items-center gap-2">
-          <CalendarIcon className="w-4 h-4 text-emerald-400" />
-          <span className="font-semibold text-sm text-white">
-            {MONTH_NAMES[calMonth - 1]} {calYear}
-          </span>
-          {!isCurrentMonth && (
+      {/* Month Switcher Bar (updates live mid-swipe!) */}
+      {(() => {
+        const displayYM = visibleOffset === 0 ? { year: calYear, month: calMonth } : addMonths(calYear, calMonth, visibleOffset);
+        const displayIsCurrent = displayYM.year === now.getFullYear() && displayYM.month === now.getMonth() + 1;
+        return (
+          <div className="flex items-center justify-between rounded-2xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5">
             <button
               type="button"
-              onClick={jumpToToday}
-              className="px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[10px] font-semibold text-emerald-300"
+              onClick={() => shiftMonth(-1)}
+              className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-300"
+              aria-label="Previous month"
             >
-              Today
+              <ChevronLeft className="w-5 h-5" />
             </button>
-          )}
-        </div>
 
-        <button
-          type="button"
-          onClick={() => shiftMonth(1)}
-          className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-300"
-          aria-label="Next month"
-        >
-          <ChevronRight className="w-5 h-5" />
-        </button>
-      </div>
+            <div className="flex items-center gap-2">
+              <CalendarIcon className="w-4 h-4 text-emerald-400" />
+              <span className="font-semibold text-sm text-white">
+                {MONTH_NAMES[displayYM.month - 1]} {displayYM.year}
+              </span>
+              {!displayIsCurrent && (
+                <button
+                  type="button"
+                  onClick={jumpToToday}
+                  className="px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[10px] font-semibold text-emerald-300"
+                >
+                  Today
+                </button>
+              )}
+            </div>
 
-      {/* Full Calendar Grid View */}
+            <button
+              type="button"
+              onClick={() => shiftMonth(1)}
+              className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-300"
+              aria-label="Next month"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* Full Calendar Grid View (native horizontal scroll-snap across months) */}
       {viewMode === 'grid' && (
         <div className="space-y-3">
-          <div className="rounded-3xl bg-zinc-900 border border-zinc-800 p-3.5 space-y-2">
-            {/* Weekday headers */}
+          <div className="rounded-3xl bg-zinc-900 border border-zinc-800 p-3.5 space-y-2 overflow-hidden">
+            {/* Weekday headers stay pinned while month grids glide horizontally */}
             <div className="grid grid-cols-7 text-center">
               {WEEKDAY_HEADERS.map((wd) => (
                 <div key={wd} className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 py-1">
@@ -628,56 +788,68 @@ export function CalendarPage({ onStartSession }: Props) {
               ))}
             </div>
 
-            {/* Day cells */}
-            <div className="grid grid-cols-7 gap-1">
-              {monthGrid.map((cell, idx) => {
-                if (!cell.iso || cell.day === null) {
-                  return <div key={`empty-${idx}`} className="aspect-square" />;
-                }
-                const dayItems = itemsByDate.get(cell.iso) ?? [];
-                const isToday = cell.iso === todayIso;
-                const isSelected = cell.iso === selectedDate;
+            {/* 3-panel horizontal scroll-snap track: Prev | Current | Next */}
+            <div
+              ref={carouselRef}
+              onScroll={handleCarouselScroll}
+              className="flex overflow-x-auto snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              style={{ WebkitOverflowScrolling: 'touch' }}
+            >
+              {slides.map((slide) => (
+                <div
+                  key={slide.key}
+                  className="w-full shrink-0 snap-center snap-always grid grid-cols-7 gap-1 content-start"
+                >
+                  {slide.cells.map((cell, idx) => {
+                    if (!cell.iso || cell.day === null) {
+                      return <div key={`empty-${slide.key}-${idx}`} className="aspect-square" />;
+                    }
+                    const dayItems = slide.byDate.get(cell.iso) ?? [];
+                    const isToday = cell.iso === todayIso;
+                    const isSelected = cell.iso === selectedDate;
 
-                const hasActivity = dayItems.some((i) => itemCategory(i) === 'activity');
-                const hasScheduled = dayItems.some((i) => itemCategory(i) === 'workout');
-                const hasEvent = dayItems.some((i) => itemCategory(i) === 'event');
+                    const hasActivity = dayItems.some((i) => itemCategory(i) === 'activity');
+                    const hasScheduled = dayItems.some((i) => itemCategory(i) === 'workout');
+                    const hasEvent = dayItems.some((i) => itemCategory(i) === 'event');
 
-                return (
-                  <button
-                    key={cell.iso}
-                    type="button"
-                    onClick={() => setSelectedDate(cell.iso!)}
-                    className={`aspect-square rounded-2xl flex flex-col items-center justify-center gap-1 transition relative border ${
-                      isSelected
-                        ? 'bg-zinc-800 border-emerald-500/60 text-white shadow-sm'
-                        : isToday
-                          ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
-                          : dayItems.length > 0
-                            ? 'bg-zinc-950/75 border-zinc-800/90 text-zinc-100 hover:border-zinc-700'
-                            : 'bg-transparent border-transparent text-zinc-400 hover:bg-zinc-950/50'
-                    }`}
-                  >
-                    <span
-                      className={`text-xs font-semibold tabular-nums leading-none ${
-                        isToday && !isSelected
-                          ? 'text-emerald-300 font-bold'
-                          : isSelected
-                            ? 'text-white font-bold'
-                            : ''
-                      }`}
-                    >
-                      {cell.day}
-                    </span>
+                    return (
+                      <button
+                        key={cell.iso}
+                        type="button"
+                        onClick={() => setSelectedDate(cell.iso!)}
+                        className={`aspect-square rounded-2xl flex flex-col items-center justify-center gap-1 transition relative border ${
+                          isSelected
+                            ? 'bg-zinc-800 border-emerald-500/60 text-white shadow-sm'
+                            : isToday
+                              ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                              : dayItems.length > 0
+                                ? 'bg-zinc-950/75 border-zinc-800/90 text-zinc-100 hover:border-zinc-700'
+                                : 'bg-transparent border-transparent text-zinc-400 hover:bg-zinc-950/50'
+                        }`}
+                      >
+                        <span
+                          className={`text-xs font-semibold tabular-nums leading-none ${
+                            isToday && !isSelected
+                              ? 'text-emerald-300 font-bold'
+                              : isSelected
+                                ? 'text-white font-bold'
+                                : ''
+                          }`}
+                        >
+                          {cell.day}
+                        </span>
 
-                    {/* Compact color-coded dots */}
-                    <div className="flex items-center justify-center gap-0.5 h-2">
-                      {hasActivity && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-                      {hasScheduled && <span className="w-1.5 h-1.5 rounded-full bg-brand-orange" />}
-                      {hasEvent && <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />}
-                    </div>
-                  </button>
-                );
-              })}
+                        {/* Compact color-coded dots */}
+                        <div className="flex items-center justify-center gap-0.5 h-2">
+                          {hasActivity && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                          {hasScheduled && <span className="w-1.5 h-1.5 rounded-full bg-brand-orange" />}
+                          {hasEvent && <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
 
             {/* Compact Legend */}
@@ -739,9 +911,25 @@ export function CalendarPage({ onStartSession }: Props) {
         </div>
       )}
 
-      {/* By-Month List View */}
+      {/* By-Month List View (supports horizontal swipe between months) */}
       {viewMode === 'list' && (
-        <>
+        <div
+          onTouchStart={(e) => {
+            const t = e.touches[0];
+            if (t) listTouchRef.current = { x: t.clientX, y: t.clientY };
+          }}
+          onTouchEnd={(e) => {
+            const start = listTouchRef.current;
+            listTouchRef.current = null;
+            const t = e.changedTouches[0];
+            if (!start || !t) return;
+            const dx = t.clientX - start.x;
+            const dy = t.clientY - start.y;
+            if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+              commitMonthDelta(dx < 0 ? 1 : -1);
+            }
+          }}
+        >
           {calLoading ? (
             <div className="py-10 text-center text-sm text-zinc-400 flex items-center justify-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin" /> Loading calendar...
@@ -760,7 +948,7 @@ export function CalendarPage({ onStartSession }: Props) {
           ) : (
             <div className="space-y-2.5">{calItems.map((item) => renderCalendarItemCard(item, true))}</div>
           )}
-        </>
+        </div>
       )}
 
       {/* Workout Preview Modal */}
@@ -921,7 +1109,8 @@ export function CalendarPage({ onStartSession }: Props) {
           setNotice(
             sched.garmin_warning ?? `Scheduled "${sched.title}" (${sched.recurrence_label})${pushedNote}.`,
           );
-          await loadCalendar(calYear, calMonth);
+          clearMonthCache();
+      await loadCalendar(calYear, calMonth, { force: true });
         }}
       />
     </div>
