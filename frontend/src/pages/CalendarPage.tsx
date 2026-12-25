@@ -4,6 +4,7 @@ import {
   CalendarDays,
   CalendarPlus,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -89,6 +90,7 @@ export function CalendarPage({ onStartSession }: Props) {
   const todayIso = getTodayIso();
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [rulesExpanded, setRulesExpanded] = useState(false);
   const [calYear, setCalYear] = useState(now.getFullYear());
   const [calMonth, setCalMonth] = useState(now.getMonth() + 1);
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
@@ -481,79 +483,98 @@ export function CalendarPage({ onStartSession }: Props) {
         <div className="rounded-2xl bg-red-500/10 border border-red-500/30 p-3.5 text-xs text-red-300">{error}</div>
       )}
 
-      {/* Active Scheduled Rules Management Card */}
+      {/* Collapsible Scheduled Rules Section (closed by default) */}
       {schedules.length > 0 && (
-        <div className="rounded-3xl bg-zinc-900 border border-zinc-800 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-              <Repeat className="w-3.5 h-3.5 text-emerald-400" /> Scheduled Rules ({schedules.length})
-            </div>
-            {schedules.some((s) => s.sync_to_garmin) && (
-              <button
-                type="button"
-                disabled={syncingGarminSchedules}
-                onClick={async () => {
-                  setSyncingGarminSchedules(true);
-                  try {
-                    const res = await api.syncSchedulesToGarmin();
-                    clearHomeDashboardCache();
-                    setNotice(
-                      res.warning ??
-                        (res.pushed_count > 0
-                          ? `Added ${res.pushed_count} upcoming workout${res.pushed_count === 1 ? '' : 's'} to Garmin Connect.`
-                          : 'Garmin calendar is already synced 4 weeks ahead.'),
-                    );
-                    await loadCalendar(calYear, calMonth);
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : 'Garmin schedule sync failed');
-                  } finally {
-                    setSyncingGarminSchedules(false);
-                  }
-                }}
-                className="px-2.5 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-emerald-500/40 text-[11px] font-semibold text-emerald-300 inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3 h-3 ${syncingGarminSchedules ? 'animate-spin' : ''}`} />
-                Sync Garmin
-              </button>
-            )}
-          </div>
-          <div className="space-y-2">
-            {schedules.map((s) => (
-              <div
-                key={s.id}
-                className="rounded-2xl bg-zinc-950 border border-zinc-800 px-3.5 py-3 flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-white truncate">{s.title}</span>
-                    {s.sync_to_garmin && (
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 shrink-0">
-                        Garmin{s.garmin_synced_count ? ` · ${s.garmin_synced_count}` : ''}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-xs text-zinc-400 mt-0.5">
-                    {s.recurrence_label}
-                    {s.next_occurrence ? ` · Next: ${s.next_occurrence}` : ''}
-                  </div>
+        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setRulesExpanded((v) => !v)}
+            aria-expanded={rulesExpanded}
+            className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-zinc-800/40 transition"
+          >
+            <span className="text-xs font-bold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+              <Repeat className="w-3.5 h-3.5 text-emerald-400" />
+              Saved Schedules ({schedules.length})
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-zinc-400 transition-transform duration-200 ${
+                rulesExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {rulesExpanded && (
+            <div className="px-4 pb-4 pt-1 space-y-2.5 border-t border-zinc-800/80">
+              {schedules.some((s) => s.sync_to_garmin) && (
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={syncingGarminSchedules}
+                    onClick={async () => {
+                      setSyncingGarminSchedules(true);
+                      try {
+                        const res = await api.syncSchedulesToGarmin();
+                        clearHomeDashboardCache();
+                        setNotice(
+                          res.warning ??
+                            (res.pushed_count > 0
+                              ? `Added ${res.pushed_count} upcoming workout${res.pushed_count === 1 ? '' : 's'} to Garmin Connect.`
+                              : 'Garmin calendar is already synced 4 weeks ahead.'),
+                        );
+                        await loadCalendar(calYear, calMonth);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Garmin schedule sync failed');
+                      } finally {
+                        setSyncingGarminSchedules(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-emerald-500/40 text-[11px] font-semibold text-emerald-300 inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${syncingGarminSchedules ? 'animate-spin' : ''}`} />
+                    Sync Garmin
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={deletingScheduleId === s.id}
-                  onClick={() => handleDeleteScheduleRule(s.id, s.title)}
-                  className="p-2 rounded-xl text-zinc-400 hover:text-red-400 hover:bg-zinc-900 shrink-0 disabled:opacity-40"
-                  aria-label={`Delete schedule ${s.title}`}
-                  title="Delete schedule and remove upcoming calendar workouts"
-                >
-                  {deletingScheduleId === s.id ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-red-400" />
-                  ) : (
-                    <Trash2 className="w-4 h-4" />
-                  )}
-                </button>
+              )}
+
+              <div className="space-y-2">
+                {schedules.map((s) => (
+                  <div
+                    key={s.id}
+                    className="rounded-2xl bg-zinc-950 border border-zinc-800 px-3.5 py-3 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-white truncate">{s.title}</span>
+                        {s.sync_to_garmin && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 shrink-0">
+                            Garmin{s.garmin_synced_count ? ` · ${s.garmin_synced_count}` : ''}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-zinc-400 mt-0.5">
+                        {s.recurrence_label}
+                        {s.next_occurrence ? ` · Next: ${s.next_occurrence}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={deletingScheduleId === s.id}
+                      onClick={() => handleDeleteScheduleRule(s.id, s.title)}
+                      className="p-2 rounded-xl text-zinc-400 hover:text-red-400 hover:bg-zinc-900 shrink-0 disabled:opacity-40"
+                      aria-label={`Delete schedule ${s.title}`}
+                      title="Delete schedule and remove upcoming calendar workouts"
+                    >
+                      {deletingScheduleId === s.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-red-400" />
+                      ) : (
+                        <Trash2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
