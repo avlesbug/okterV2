@@ -315,19 +315,62 @@ async def delete_schedule(
     if sched is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
 
-    # Best-effort cleanup of future scheduled dates pushed by this rule to Garmin Connect
-    today_iso = date.today().isoformat()
+    # Collect all future (today onward) Garmin schedule IDs AND fallback (workout_id, date) pairs
+    # so workouts pushed by this rule are always removed from Garmin Connect calendar too —
+    # even if a Garmin workoutScheduleId was not stored locally.
+    today = date.today()
+    today_iso = today.isoformat()
     synced_map = sched.garmin_synced_dates_json if isinstance(sched.garmin_synced_dates_json, dict) else {}
-    future_garmin_ids = [
-        int(gid) for d_iso, gid in synced_map.items() if d_iso >= today_iso and gid is not None
-    ]
+
+    known_garmin_ids: list[int] = []
+    dates_with_id: set[str] = set()
+    fallback_matches: list[tuple[int, str]] = []
+    seen_fallback: set[tuple[int, str]] = set()
+
+    for d_iso, gid in synced_map.items():
+        if d_iso < today_iso:
+            continue
+        if gid is not None:
+            known_garmin_ids.append(int(gid))
+            dates_with_id.add(d_iso)
+        elif sched.garmin_workout_id is not None:
+            pair = (int(sched.garmin_workout_id), d_iso)
+            if pair not in seen_fallback:
+                seen_fallback.add(pair)
+                fallback_matches.append(pair)
+
+    # Also check upcoming dates expanded from the schedule rule (handles rules synced before ID tracking)
+    if sched.garmin_workout_id is not None:
+        wid = int(sched.garmin_workout_id)
+        if sched.recurrence_type == "once":
+            end_d = max(today, date.fromisoformat(sched.start_date))
+            occ_dates = expand_schedule_occurrences(sched, today, end_d)
+        else:
+            occ_dates = expand_schedule_occurrences(sched, today, today + timedelta(days=60))
+        for d in occ_dates:
+            d_iso = d.isoformat()
+            if d_iso in dates_with_id:
+                continue
+            pair = (wid, d_iso)
+            if pair not in seen_fallback:
+                seen_fallback.add(pair)
+                fallback_matches.append(pair)
+
     unscheduled_count = 0
-    if future_garmin_ids:
+    warning: str | None = None
+    if known_garmin_ids or fallback_matches:
         try:
-            unscheduled_count = await unschedule_garmin_workouts(db, user.id, future_garmin_ids)
-        except Exception:
+            unscheduled_count = await unschedule_garmin_workouts(
+                db,
+                user.id,
+                known_garmin_ids,
+                fallback_matches=fallback_matches or None,
+            )
+        except GarminNotConnectedError:
             pass
+        except Exception as exc:
+            warning = f"Schedule deleted in Økter, but Garmin cleanup failed: {exc}"
 
     await db.delete(sched)
     await db.commit()
-    return {"ok": True, "garmin_unscheduled": unscheduled_count}
+    return {"ok": True, "garmin_unscheduled": unscheduled_count, "warning": warning}

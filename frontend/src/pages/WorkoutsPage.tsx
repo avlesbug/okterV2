@@ -77,6 +77,8 @@ export function WorkoutsPage({ onStartSession }: Props) {
   const [schedules, setSchedules] = useState<WorkoutSchedule[]>([]);
   const [calLoading, setCalLoading] = useState(false);
   const [syncingGarminSchedules, setSyncingGarminSchedules] = useState(false);
+  const [deletingScheduleId, setDeletingScheduleId] = useState<number | null>(null);
+  const [deletingCalendarKey, setDeletingCalendarKey] = useState<string | null>(null);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [scheduleTarget, setScheduleTarget] = useState<SchedulableTarget | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -206,6 +208,63 @@ export function WorkoutsPage({ onStartSession }: Props) {
   );
   const strengthList = filteredGarmin.filter((w) => w.sport_type === 'strength_training');
   const cardioList = filteredGarmin.filter((w) => w.sport_type !== 'strength_training');
+
+  async function handleDeleteScheduleRule(scheduleId: number, title: string) {
+    if (
+      !window.confirm(
+        `Delete schedule "${title}"? This will also remove its upcoming workouts from your calendar and Garmin Connect.`,
+      )
+    ) {
+      return;
+    }
+    setDeletingScheduleId(scheduleId);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.deleteSchedule(scheduleId);
+      clearHomeDashboardCache();
+      if (res.warning) {
+        setError(res.warning);
+      } else if (res.garmin_unscheduled && res.garmin_unscheduled > 0) {
+        setNotice(
+          `Deleted "${title}" and removed ${res.garmin_unscheduled} upcoming workout${res.garmin_unscheduled === 1 ? '' : 's'} from Garmin Connect.`,
+        );
+      } else {
+        setNotice(`Deleted schedule "${title}".`);
+      }
+      await loadCalendar(calYear, calMonth);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete schedule');
+    } finally {
+      setDeletingScheduleId(null);
+    }
+  }
+
+  async function handleRemoveCalendarItem(item: CalendarItem) {
+    if (item.source === 'okter' && item.schedule_id) {
+      await handleDeleteScheduleRule(item.schedule_id, item.title);
+      return;
+    }
+    if (item.source === 'garmin' && typeof item.id === 'number') {
+      if (!window.confirm(`Remove "${item.title}" on ${item.date} from your Garmin calendar?`)) {
+        return;
+      }
+      const key = `${item.id}-${item.date}`;
+      setDeletingCalendarKey(key);
+      setError(null);
+      setNotice(null);
+      try {
+        await api.unscheduleGarminCalendarItem(item.id);
+        clearHomeDashboardCache();
+        setNotice(`Removed "${item.title}" (${item.date}) from Garmin calendar.`);
+        await loadCalendar(calYear, calMonth);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not remove workout from Garmin calendar');
+      } finally {
+        setDeletingCalendarKey(null);
+      }
+    }
+  }
 
   function shiftMonth(delta: number) {
     let m = calMonth + delta;
@@ -453,20 +512,17 @@ export function WorkoutsPage({ onStartSession }: Props) {
                     </div>
                     <button
                       type="button"
-                      onClick={async () => {
-                        const res = await api.deleteSchedule(s.id);
-                        clearHomeDashboardCache();
-                        if (res.garmin_unscheduled && res.garmin_unscheduled > 0) {
-                          setNotice(
-                            `Deleted "${s.title}" and removed ${res.garmin_unscheduled} future date${res.garmin_unscheduled === 1 ? '' : 's'} from Garmin Connect.`,
-                          );
-                        }
-                        await loadCalendar(calYear, calMonth);
-                      }}
-                      className="p-2 rounded-xl text-zinc-500 hover:text-red-400 hover:bg-zinc-900 shrink-0"
+                      disabled={deletingScheduleId === s.id}
+                      onClick={() => handleDeleteScheduleRule(s.id, s.title)}
+                      className="p-2 rounded-xl text-zinc-400 hover:text-red-400 hover:bg-zinc-900 shrink-0 disabled:opacity-40"
                       aria-label={`Delete schedule ${s.title}`}
+                      title="Delete schedule and remove upcoming calendar workouts"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      {deletingScheduleId === s.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-red-400" />
+                      ) : (
+                        <Trash2 className="w-4 h-4" />
+                      )}
                     </button>
                   </div>
                 ))}
@@ -530,23 +586,50 @@ export function WorkoutsPage({ onStartSession }: Props) {
                       {item.sport_type.replace(/_/g, ' ')}
                     </div>
                   </div>
-                  {(item.workout_id || item.template_id || item.source === 'okter') && (
-                    <button
-                      type="button"
-                      disabled={starting}
-                      onClick={() =>
-                        startWorkout({
-                          garmin_workout_id: item.workout_id ?? undefined,
-                          template_id: item.template_id ?? undefined,
-                          name: item.title,
-                          scheduled_date: item.date,
-                        })
-                      }
-                      className="px-3 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" /> Start
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {((item.source === 'okter' && item.schedule_id) ||
+                      (item.source === 'garmin' && typeof item.id === 'number' && item.item_type === 'workout')) && (
+                      <button
+                        type="button"
+                        disabled={
+                          deletingCalendarKey === `${item.id}-${item.date}` ||
+                          (item.schedule_id != null && deletingScheduleId === item.schedule_id)
+                        }
+                        onClick={() => handleRemoveCalendarItem(item)}
+                        className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-red-400 hover:border-red-500/30 disabled:opacity-40"
+                        aria-label={`Remove ${item.title} from calendar`}
+                        title={
+                          item.source === 'okter'
+                            ? 'Delete schedule rule & remove from calendar'
+                            : 'Remove from Garmin calendar'
+                        }
+                      >
+                        {deletingCalendarKey === `${item.id}-${item.date}` ||
+                        (item.schedule_id != null && deletingScheduleId === item.schedule_id) ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-red-400" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                    {(item.workout_id || item.template_id || item.source === 'okter') && (
+                      <button
+                        type="button"
+                        disabled={starting}
+                        onClick={() =>
+                          startWorkout({
+                            garmin_workout_id: item.workout_id ?? undefined,
+                            template_id: item.template_id ?? undefined,
+                            name: item.title,
+                            scheduled_date: item.date,
+                          })
+                        }
+                        className="px-3 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" /> Start
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

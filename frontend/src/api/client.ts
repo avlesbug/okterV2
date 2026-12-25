@@ -477,6 +477,10 @@ export const api = {
       garmin_connected: boolean;
       garmin_error?: string | null;
     }>(`/api/workouts/calendar?year=${year}&month=${month}`),
+  unscheduleGarminCalendarItem: (scheduledWorkoutId: number) =>
+    request<{ ok: boolean; removed: number }>(`/api/workouts/calendar/garmin/${scheduledWorkoutId}`, {
+      method: 'DELETE',
+    }),
 
   // Sessions
   startSession: (body: {
@@ -544,7 +548,9 @@ export const api = {
     sync_to_garmin?: boolean;
   }) => request<WorkoutSchedule>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
   deleteSchedule: (scheduleId: number) =>
-    request<{ ok: boolean; garmin_unscheduled?: number }>(`/api/schedules/${scheduleId}`, { method: 'DELETE' }),
+    request<{ ok: boolean; garmin_unscheduled?: number; warning?: string | null }>(`/api/schedules/${scheduleId}`, {
+      method: 'DELETE',
+    }),
   syncSchedulesToGarmin: () =>
     request<{ pushed_count: number; skipped?: boolean; warning?: string | null }>('/api/schedules/sync-garmin', {
       method: 'POST',

@@ -23,6 +23,7 @@ from app.garmin.client import (
     fetch_garmin_workout_draft,
     fetch_garmin_workouts,
     get_connection,
+    unschedule_garmin_workouts,
     update_garmin_workout,
 )
 from app.garmin.workout_builder import GarminWorkoutDraftIn
@@ -248,6 +249,21 @@ async def get_calendar(
     if garmin_error:
         out["garmin_error"] = garmin_error
     return out
+
+
+@router.delete("/calendar/garmin/{scheduled_workout_id}")
+async def unschedule_single_garmin_calendar_item(
+    scheduled_workout_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        removed = await unschedule_garmin_workouts(db, user.id, [scheduled_workout_id])
+    except GarminNotConnectedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Garmin error: {exc}") from exc
+    return {"ok": True, "removed": removed}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

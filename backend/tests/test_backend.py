@@ -699,14 +699,16 @@ async def test_invite_auth_and_progressive_overload_flow(client: AsyncClient):
 
     pushed_batches: list[list[tuple[int, str]]] = []
     unscheduled_ids: list[list[int]] = []
+    unscheduled_fallbacks: list[list[tuple[int, str]]] = []
 
     async def fake_schedule_dates(db, uid, items):
         pushed_batches.append(list(items))
         return {pair: 9000 + i for i, pair in enumerate(items)}
 
-    async def fake_unschedule(db, uid, ids):
+    async def fake_unschedule(db, uid, ids, fallback_matches=None):
         unscheduled_ids.append(list(ids))
-        return len(ids)
+        unscheduled_fallbacks.append(list(fallback_matches or []))
+        return len(ids) + len(fallback_matches or [])
 
     orig_sched_fn = schedules_router.schedule_garmin_workout_dates
     orig_unsched_fn = schedules_router.unschedule_garmin_workouts
@@ -736,11 +738,27 @@ async def test_invite_auth_and_progressive_overload_flow(client: AsyncClient):
         assert resync.status_code == 200
         assert resync.json()["pushed_count"] == 0
 
-        # Deleting the rule cleans up all 5 future scheduled Garmin IDs
+        # Deleting the rule cleans up all 5 stored Garmin schedule IDs + checks fallback matches
         del_g = await client.delete(f"/api/schedules/{gs_body['id']}")
         assert del_g.status_code == 200
-        assert del_g.json()["garmin_unscheduled"] == 5
+        assert del_g.json()["garmin_unscheduled"] >= 5
         assert len(unscheduled_ids[0]) == 5
+
+        # Deleting a rule whose Garmin schedule IDs were NOT stored still passes fallback_matches
+        g_sched_no_ids = await client.post(
+            "/api/schedules",
+            json={
+                "title": "Overkropp B",
+                "garmin_workout_id": 1712602697,
+                "recurrence_type": "once",
+                "start_date": today.isoformat(),
+                "sync_to_garmin": False,
+            },
+        )
+        assert g_sched_no_ids.status_code == 201
+        del_no_ids = await client.delete(f"/api/schedules/{g_sched_no_ids.json()['id']}")
+        assert del_no_ids.status_code == 200
+        assert (1712602697, today.isoformat()) in unscheduled_fallbacks[-1]
     finally:
         schedules_router.schedule_garmin_workout_dates = orig_sched_fn
         schedules_router.unschedule_garmin_workouts = orig_unsched_fn

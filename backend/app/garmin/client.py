@@ -686,27 +686,103 @@ async def schedule_garmin_workout_dates(
     return res
 
 
+async def _prune_cached_dashboard_calendar(
+    db: AsyncSession,
+    user_id: int,
+    removed_ids: set[int],
+    removed_pairs: set[tuple[int, str]],
+) -> None:
+    """Remove unscheduled items from the persisted SQLite dashboard snapshot immediately."""
+    if not removed_ids and not removed_pairs:
+        return
+    conn = await get_connection(db, user_id)
+    if conn is None or not isinstance(conn.cached_dashboard_json, dict):
+        return
+    snap = dict(conn.cached_dashboard_json)
+    upcoming = snap.get("upcoming_calendar")
+    if isinstance(upcoming, list):
+        filtered = [
+            item
+            for item in upcoming
+            if not (
+                (item.get("id") is not None and int(item["id"]) in removed_ids)
+                or (
+                    item.get("workout_id") is not None
+                    and (int(item["workout_id"]), str(item.get("date") or "")) in removed_pairs
+                )
+            )
+        ]
+        snap["upcoming_calendar"] = filtered
+        next_w = next((i for i in filtered if i.get("item_type") == "workout"), None)
+        snap["next_scheduled"] = next_w or (filtered[0] if filtered else None)
+        conn.cached_dashboard_json = snap
+        await db.commit()
+
+
 async def unschedule_garmin_workouts(
     db: AsyncSession,
     user_id: int,
     schedule_ids: list[int],
+    fallback_matches: list[tuple[int, str]] | None = None,
 ) -> int:
-    """Unschedule future Garmin calendar entries by workoutScheduleId. Returns count removed."""
-    clean_ids = [int(sid) for sid in schedule_ids if sid]
-    if not clean_ids:
+    """Unschedule Garmin calendar entries by workoutScheduleId and/or (workout_id, YYYY-MM-DD) lookup.
+
+    If `fallback_matches` is supplied, fetches the relevant calendar months from Garmin Connect
+    to resolve `workoutScheduleId`s for entries whose IDs were not stored locally (e.g. rules
+    created before ID tracking or when Garmin returned no ID on schedule creation).
+    """
+    clean_ids: list[int] = list(dict.fromkeys(int(sid) for sid in schedule_ids if sid))
+    match_set: set[tuple[int, str]] = {
+        (int(wid), str(dt_str)) for wid, dt_str in (fallback_matches or []) if wid and dt_str
+    }
+    if not clean_ids and not match_set:
         return 0
 
-    def _work(api: Garmin) -> int:
+    def _work(api: Garmin) -> tuple[int, set[int]]:
+        resolved_ids = list(clean_ids)
+        seen_ids = set(resolved_ids)
+
+        if match_set:
+            months: set[tuple[int, int]] = set()
+            for _wid, dt_str in match_set:
+                try:
+                    y_str, m_str, _ = dt_str.split("-")
+                    months.add((int(y_str), int(m_str)))
+                except ValueError:
+                    continue
+
+            for y, m in sorted(months):
+                try:
+                    cal = api.get_scheduled_workouts(y, m) or {}
+                    for item in cal.get("calendarItems") or []:
+                        if item.get("itemType") != "workout":
+                            continue
+                        item_wid = item.get("workoutId")
+                        item_date = item.get("date")
+                        item_id = item.get("id")
+                        if item_wid is None or not item_date or item_id is None:
+                            continue
+                        if (int(item_wid), str(item_date)) in match_set:
+                            sid = int(item_id)
+                            if sid not in seen_ids:
+                                seen_ids.add(sid)
+                                resolved_ids.append(sid)
+                except Exception:
+                    continue
+
         removed = 0
-        for sid in clean_ids:
+        removed_set: set[int] = set()
+        for sid in resolved_ids:
             try:
                 api.unschedule_workout(sid)
                 removed += 1
+                removed_set.add(sid)
             except Exception:
                 # Ignore already-deleted / past items on Garmin
                 continue
-        return removed
+        return removed, removed_set
 
-    removed = await _run_with_garmin(db, user_id, _work)
+    removed, removed_set = await _run_with_garmin(db, user_id, _work)
     invalidate_dashboard_cache(user_id)
+    await _prune_cached_dashboard_calendar(db, user_id, removed_set, match_set)
     return removed
