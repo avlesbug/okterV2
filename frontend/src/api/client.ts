@@ -358,6 +358,7 @@ export const api = {
   garminMfa: (code: string) =>
     request<GarminStatus>('/api/garmin/mfa', { method: 'POST', body: JSON.stringify({ code }) }),
   garminDisconnect: () => request<{ ok: boolean }>('/api/garmin/disconnect', { method: 'POST' }),
+  exerciseCatalog: () => request<ExerciseCatalogItem[]>('/api/garmin/exercises/catalog'),
   searchExercises: (q: string) =>
     request<ExerciseCatalogItem[]>(`/api/garmin/exercises?q=${encodeURIComponent(q)}&limit=30`),
 

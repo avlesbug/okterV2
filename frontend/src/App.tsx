@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { Dumbbell, History, Home, Loader2, Settings, TrendingUp } from 'lucide-react';
 import { api, type User } from './api/client';
 import { HomePage, clearHomeDashboardCache } from './pages/HomePage';
+import { prefetchExerciseCatalog } from './utils/exerciseCatalog';
 
 // Code-split secondary tabs & runner so initial PWA launch parses minimal JS
 const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
@@ -67,6 +68,15 @@ export function App() {
       })
       .finally(() => setBooting(false));
   }, []);
+
+  // Pre-warm the Garmin exercise catalog in the background so search is 0ms on first open
+  useEffect(() => {
+    if (!user) return;
+    const timer = setTimeout(() => {
+      prefetchExerciseCatalog();
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [user]);
 
   async function handleStartSession(opts: {
     garmin_workout_id?: number;

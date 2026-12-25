@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,7 @@ from app.garmin.client import (
     get_connection,
     start_garmin_connect,
 )
-from app.garmin.exercises import search_exercises
+from app.garmin.exercises import get_exercise_catalog, search_exercises
 
 router = APIRouter(prefix="/api/garmin", tags=["garmin"])
 
@@ -104,6 +104,22 @@ async def garmin_disconnect(
 ) -> dict[str, bool]:
     await disconnect_garmin(db, user.id)
     return {"ok": True}
+
+
+@router.get("/exercises/catalog", response_model=list[ExerciseCatalogItemOut])
+async def get_full_exercise_catalog(
+    response: Response,
+    _: User = Depends(get_current_user),
+) -> list[ExerciseCatalogItemOut]:
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return [
+        ExerciseCatalogItemOut(
+            category=i.category,
+            exercise_name=i.exercise_name,
+            display_name=i.display_name,
+        )
+        for i in get_exercise_catalog()
+    ]
 
 
 @router.get("/exercises", response_model=list[ExerciseCatalogItemOut])

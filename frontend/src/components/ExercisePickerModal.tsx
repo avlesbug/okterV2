@@ -1,6 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, X, Plus } from 'lucide-react';
-import { api, type ExerciseCatalogItem } from '../api/client';
+import type { ExerciseCatalogItem } from '../api/client';
+import {
+  filterExerciseCatalog,
+  getCachedExerciseCatalog,
+  loadExerciseCatalog,
+} from '../utils/exerciseCatalog';
 
 interface Props {
   open: boolean;
@@ -15,7 +20,7 @@ interface ViewportMetrics {
 
 export function ExercisePickerModal({ open, onClose, onSelect }: Props) {
   const [query, setQuery] = useState('');
-  const [items, setItems] = useState<ExerciseCatalogItem[]>([]);
+  const [catalog, setCatalog] = useState<ExerciseCatalogItem[] | null>(() => getCachedExerciseCatalog());
   const [loading, setLoading] = useState(false);
   const [viewport, setViewport] = useState<ViewportMetrics | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -25,23 +30,36 @@ export function ExercisePickerModal({ open, onClose, onSelect }: Props) {
       setQuery('');
       return;
     }
+
+    const cached = getCachedExerciseCatalog();
+    if (cached) {
+      setCatalog(cached);
+    }
+
     let cancelled = false;
-    const timer = setTimeout(async () => {
+    if (!cached) {
       setLoading(true);
-      try {
-        const res = await api.searchExercises(query);
-        if (!cancelled) setItems(res);
-      } catch {
-        if (!cancelled) setItems([]);
-      } finally {
+    }
+    loadExerciseCatalog()
+      .then((res) => {
+        if (!cancelled) setCatalog(res);
+      })
+      .catch(() => {
+        if (!cancelled && !cached) setCatalog([]);
+      })
+      .finally(() => {
         if (!cancelled) setLoading(false);
-      }
-    }, 180);
+      });
+
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
-  }, [open, query]);
+  }, [open]);
+
+  const items = useMemo(
+    () => (catalog ? filterExerciseCatalog(catalog, query, 50) : []),
+    [catalog, query],
+  );
 
   // Track iOS visualViewport so the sheet stays pinned to the visible area above the keyboard.
   useEffect(() => {
@@ -132,7 +150,7 @@ export function ExercisePickerModal({ open, onClose, onSelect }: Props) {
         </div>
 
         <div className="overflow-y-auto overscroll-contain flex-1 min-h-0 divide-y divide-zinc-800/70 pb-[env(safe-area-inset-bottom)]">
-          {loading && <div className="p-6 text-center text-sm text-zinc-400">Searching Garmin catalog...</div>}
+          {loading && <div className="p-6 text-center text-sm text-zinc-400">Loading Garmin exercise catalog...</div>}
           {!loading && items.length === 0 && (
             <div className="p-6 text-center space-y-3">
               <p className="text-sm text-zinc-400">No matching Garmin exercise found.</p>

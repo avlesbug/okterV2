@@ -618,7 +618,15 @@ async def test_invite_auth_and_progressive_overload_flow(client: AsyncClient):
         schedules_router.schedule_garmin_workout_dates = orig_sched_fn
         schedules_router.unschedule_garmin_workouts = orig_unsched_fn
 
-    # 8. Registration without invite fails; with invite succeeds; reusing invite fails
+    # 8. Exercise catalog endpoint returns full Garmin catalog with cache headers
+    cat_res = await client.get("/api/garmin/exercises/catalog")
+    assert cat_res.status_code == 200
+    assert "max-age=" in cat_res.headers.get("cache-control", "")
+    cat_items = cat_res.json()
+    assert len(cat_items) > 500
+    assert any(i["category"] == "BENCH_PRESS" for i in cat_items)
+
+    # 9. Registration without invite fails; with invite succeeds; reusing invite fails
     await client.post("/api/auth/logout")
     bad_reg = await client.post(
         "/api/auth/register",
