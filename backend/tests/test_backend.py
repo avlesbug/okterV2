@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -773,6 +773,17 @@ async def test_invite_auth_and_progressive_overload_flow(client: AsyncClient):
         del_no_ids = await client.delete(f"/api/schedules/{g_sched_no_ids.json()['id']}")
         assert del_no_ids.status_code == 200
         assert (1712602697, today.isoformat()) in unscheduled_fallbacks[-1]
+
+        # Scheduling in the past is rejected with 400
+        past_res = await client.post(
+            "/api/schedules",
+            json={
+                "title": "Past Workout",
+                "recurrence_type": "once",
+                "start_date": (today - timedelta(days=1)).isoformat(),
+            },
+        )
+        assert past_res.status_code == 400
     finally:
         schedules_router.schedule_garmin_workout_dates = orig_sched_fn
         schedules_router.unschedule_garmin_workouts = orig_unsched_fn

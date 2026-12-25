@@ -421,6 +421,7 @@ export function CalendarPage({ onStartSession }: Props) {
   }
 
   const isCurrentMonth = calYear === now.getFullYear() && calMonth === now.getMonth() + 1;
+  const isSelectedDatePast = selectedDate < todayIso;
 
   return (
     <div className="space-y-4 pb-28">
@@ -438,7 +439,9 @@ export function CalendarPage({ onStartSession }: Props) {
           </button>
           <button
             type="button"
-            onClick={() => openScheduleModal(null, viewMode === 'grid' ? selectedDate : null)}
+            onClick={() =>
+              openScheduleModal(null, viewMode === 'grid' && !isSelectedDatePast ? selectedDate : null)
+            }
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-semibold"
           >
             <CalendarPlus className="w-4 h-4" /> Schedule
@@ -676,13 +679,15 @@ export function CalendarPage({ onStartSession }: Props) {
               <div className="text-xs font-bold uppercase tracking-wider text-zinc-400">
                 {selectedDate === todayIso ? `Today · ${formatReadableDate(selectedDate)}` : formatReadableDate(selectedDate)}
               </div>
-              <button
-                type="button"
-                onClick={() => openScheduleModal(null, selectedDate)}
-                className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add
-              </button>
+              {!isSelectedDatePast && (
+                <button
+                  type="button"
+                  onClick={() => openScheduleModal(null, selectedDate)}
+                  className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add
+                </button>
+              )}
             </div>
 
             {calLoading ? (
@@ -691,14 +696,20 @@ export function CalendarPage({ onStartSession }: Props) {
               </div>
             ) : selectedDayItems.length === 0 ? (
               <div className="rounded-2xl bg-zinc-900/70 border border-dashed border-zinc-800 p-5 text-center space-y-2">
-                <p className="text-xs text-zinc-400">Nothing scheduled or logged on {formatReadableDate(selectedDate)}.</p>
-                <button
-                  type="button"
-                  onClick={() => openScheduleModal(null, selectedDate)}
-                  className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-emerald-300 font-semibold text-xs inline-flex items-center gap-1.5"
-                >
-                  <CalendarPlus className="w-3.5 h-3.5" /> Schedule for this day
-                </button>
+                <p className="text-xs text-zinc-400">
+                  {isSelectedDatePast
+                    ? `No workouts logged on ${formatReadableDate(selectedDate)}.`
+                    : `Nothing scheduled or logged on ${formatReadableDate(selectedDate)}.`}
+                </p>
+                {!isSelectedDatePast && (
+                  <button
+                    type="button"
+                    onClick={() => openScheduleModal(null, selectedDate)}
+                    className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-emerald-300 font-semibold text-xs inline-flex items-center gap-1.5"
+                  >
+                    <CalendarPlus className="w-3.5 h-3.5" /> Schedule for this day
+                  </button>
+                )}
               </div>
             ) : (
               <div className="space-y-2.5">{selectedDayItems.map((item) => renderCalendarItemCard(item, false))}</div>

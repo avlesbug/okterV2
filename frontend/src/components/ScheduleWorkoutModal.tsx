@@ -68,7 +68,9 @@ export function ScheduleWorkoutModal({
   useEffect(() => {
     if (!open) return;
     setError(null);
-    const initialDate = defaultDate && /^\d{4}-\d{2}-\d{2}$/.test(defaultDate) ? defaultDate : todayIso();
+    const today = todayIso();
+    const initialDate =
+      defaultDate && /^\d{4}-\d{2}-\d{2}$/.test(defaultDate) && defaultDate >= today ? defaultDate : today;
     setStartDate(initialDate);
     setEndDate('');
     setRecurrence('weekly');
@@ -136,6 +138,15 @@ export function ScheduleWorkoutModal({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    const today = todayIso();
+    if (!startDate || startDate < today) {
+      setError('Cannot schedule workouts for dates in the past.');
+      return;
+    }
+    if (recurrence !== 'once' && endDate && endDate < startDate) {
+      setError('End date cannot be before start date.');
+      return;
+    }
     if (recurrence === 'weekly' && weekdays.length === 0) {
       setError('Select at least one day of the week.');
       return;
@@ -287,11 +298,14 @@ export function ScheduleWorkoutModal({
               <input
                 type="date"
                 required
+                min={todayIso()}
                 value={startDate}
                 onChange={(e) => {
-                  setStartDate(e.target.value);
-                  if (e.target.value) {
-                    const dom = Number(e.target.value.slice(8, 10));
+                  const val = e.target.value;
+                  setStartDate(val);
+                  if (val) {
+                    if (endDate && endDate < val) setEndDate(val);
+                    const dom = Number(val.slice(8, 10));
                     if (dom >= 1 && dom <= 31) setDayOfMonth(dom);
                   }
                 }}
@@ -304,7 +318,7 @@ export function ScheduleWorkoutModal({
                 <label className="block text-xs font-medium text-zinc-400 mb-1.5">End Date (optional)</label>
                 <input
                   type="date"
-                  min={startDate}
+                  min={startDate >= todayIso() ? startDate : todayIso()}
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
                   className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"

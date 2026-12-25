@@ -71,7 +71,13 @@ def _serialize_schedule(s: WorkoutSchedule) -> dict[str, Any]:
 
 
 def _validate_schedule_body(body: ScheduleIn) -> tuple[list[int] | None, int | None, int | None]:
+    today = date.today()
     start = date.fromisoformat(body.start_date)
+    if start < today:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot schedule workouts for dates in the past",
+        )
     if body.end_date:
         end = date.fromisoformat(body.end_date)
         if end < start:
