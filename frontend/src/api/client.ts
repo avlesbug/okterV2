@@ -209,6 +209,49 @@ export interface WorkoutSession {
   sets?: SessionSet[];
 }
 
+export type GarminStepKind = 'warmup' | 'interval' | 'recovery' | 'rest' | 'cooldown' | 'other';
+export type GarminDurationType = 'lap_button' | 'time' | 'distance' | 'reps' | 'calories' | 'heart_rate';
+export type GarminTargetType =
+  | 'no_target'
+  | 'pace'
+  | 'speed'
+  | 'hr_zone'
+  | 'hr_custom'
+  | 'cadence'
+  | 'power_zone'
+  | 'power_custom';
+
+export interface GarminBuilderStep {
+  kind: GarminStepKind;
+  duration_type: GarminDurationType;
+  duration_value?: number | null;
+  duration_compare?: 'gt' | 'lt' | null;
+  target_type: GarminTargetType;
+  target_low?: number | null;
+  target_high?: number | null;
+  target_zone?: number | null;
+  category?: string | null;
+  exercise_name?: string | null;
+  display_name?: string | null;
+  weight_kg?: number | null;
+  notes?: string | null;
+}
+
+export interface GarminBuilderBlock {
+  kind: 'step' | 'repeat';
+  iterations: number;
+  skip_last_rest?: boolean;
+  steps: GarminBuilderStep[];
+}
+
+export interface GarminWorkoutDraft {
+  garmin_workout_id?: number | null;
+  name: string;
+  description?: string | null;
+  sport_type: string;
+  blocks: GarminBuilderBlock[];
+}
+
 export interface WorkoutDetail {
   id?: number;
   garmin_workout_id?: number | null;
@@ -217,6 +260,7 @@ export interface WorkoutDetail {
   sport_type: string;
   blocks: TemplateBlock[];
   preview_sets: SessionSet[];
+  builder_draft?: GarminWorkoutDraft;
 }
 
 export interface ExerciseCatalogItem {
@@ -404,6 +448,17 @@ export const api = {
     }>(`/api/workouts?sport=${encodeURIComponent(sport)}`),
   garminWorkoutDetail: (garminWorkoutId: number) =>
     request<WorkoutDetail>(`/api/workouts/garmin/${garminWorkoutId}`),
+  garminWorkoutDraft: (garminWorkoutId: number) =>
+    request<GarminWorkoutDraft>(`/api/workouts/garmin/${garminWorkoutId}/draft`),
+  createGarminWorkout: (body: GarminWorkoutDraft) =>
+    request<WorkoutDetail>('/api/workouts/garmin', { method: 'POST', body: JSON.stringify(body) }),
+  updateGarminWorkout: (garminWorkoutId: number, body: GarminWorkoutDraft) =>
+    request<WorkoutDetail>(`/api/workouts/garmin/${garminWorkoutId}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteGarminWorkout: (garminWorkoutId: number) =>
+    request<{ ok: boolean }>(`/api/workouts/garmin/${garminWorkoutId}`, { method: 'DELETE' }),
   localTemplateDetail: (templateId: number) =>
     request<WorkoutDetail>(`/api/workouts/local/${templateId}`),
   createTemplate: (body: {

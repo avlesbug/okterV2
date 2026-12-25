@@ -16,11 +16,16 @@ from app.db.models import User, WorkoutSchedule, WorkoutTemplate
 from app.db.session import get_db
 from app.garmin.client import (
     GarminNotConnectedError,
+    create_garmin_workout,
+    delete_garmin_workout,
     fetch_garmin_calendar,
     fetch_garmin_workout_detail,
+    fetch_garmin_workout_draft,
     fetch_garmin_workouts,
     get_connection,
+    update_garmin_workout,
 )
+from app.garmin.workout_builder import GarminWorkoutDraftIn
 from app.progression.engine import expand_blocks_to_sets
 from app.schedules.engine import expand_schedules_to_calendar_items
 
@@ -108,6 +113,65 @@ async def list_all_workouts(
         "garmin_workouts": garmin_workouts,
         "garmin_error": garmin_error,
     }
+
+
+@router.post("/garmin", status_code=status.HTTP_201_CREATED)
+async def create_garmin_workout_route(
+    body: GarminWorkoutDraftIn,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        created = await create_garmin_workout(db, user.id, body)
+    except GarminNotConnectedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Garmin error: {exc}") from exc
+    return created
+
+
+@router.get("/garmin/{garmin_workout_id}/draft")
+async def get_garmin_workout_draft_route(
+    garmin_workout_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return await fetch_garmin_workout_draft(db, user.id, garmin_workout_id)
+    except GarminNotConnectedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Garmin error: {exc}") from exc
+
+
+@router.put("/garmin/{garmin_workout_id}")
+async def update_garmin_workout_route(
+    garmin_workout_id: int,
+    body: GarminWorkoutDraftIn,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return await update_garmin_workout(db, user.id, garmin_workout_id, body)
+    except GarminNotConnectedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Garmin error: {exc}") from exc
+
+
+@router.delete("/garmin/{garmin_workout_id}")
+async def delete_garmin_workout_route(
+    garmin_workout_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, bool]:
+    try:
+        await delete_garmin_workout(db, user.id, garmin_workout_id)
+    except GarminNotConnectedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Garmin error: {exc}") from exc
+    return {"ok": True}
 
 
 @router.get("/garmin/{garmin_workout_id}")

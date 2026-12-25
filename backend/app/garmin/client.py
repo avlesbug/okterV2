@@ -20,6 +20,11 @@ from app.auth.security import decrypt_secret, encrypt_secret
 from app.db.models import GarminConnection, utcnow
 from app.garmin.fit_builder import FitSetInput, build_strength_fit_file
 from app.garmin.parser import parse_garmin_workout
+from app.garmin.workout_builder import (
+    GarminWorkoutDraftIn,
+    build_garmin_workout_payload,
+    raw_garmin_to_builder_draft,
+)
 
 
 class GarminNotConnectedError(Exception):
@@ -424,9 +429,72 @@ async def fetch_garmin_workout_detail(
 ) -> dict[str, Any]:
     def _work(api: Garmin) -> dict[str, Any]:
         raw = api.get_workout_by_id(garmin_workout_id)
-        return parse_garmin_workout(raw)
+        parsed = parse_garmin_workout(raw)
+        parsed["builder_draft"] = raw_garmin_to_builder_draft(raw)
+        return parsed
 
     return await _run_with_garmin(db, user_id, _work)
+
+
+async def fetch_garmin_workout_draft(
+    db: AsyncSession, user_id: int, garmin_workout_id: int
+) -> dict[str, Any]:
+    def _work(api: Garmin) -> dict[str, Any]:
+        raw = api.get_workout_by_id(garmin_workout_id)
+        return raw_garmin_to_builder_draft(raw)
+
+    return await _run_with_garmin(db, user_id, _work)
+
+
+async def create_garmin_workout(
+    db: AsyncSession, user_id: int, draft: GarminWorkoutDraftIn
+) -> dict[str, Any]:
+    payload = build_garmin_workout_payload(draft)
+
+    def _work(api: Garmin) -> dict[str, Any]:
+        created = api.upload_workout(payload) or {}
+        if isinstance(created, dict) and created.get("workoutId"):
+            parsed = parse_garmin_workout(created)
+            parsed["builder_draft"] = raw_garmin_to_builder_draft(created)
+            return parsed
+        return {
+            "garmin_workout_id": created.get("workoutId") if isinstance(created, dict) else None,
+            "name": draft.name.strip(),
+            "description": draft.description,
+            "sport_type": draft.sport_type,
+            "blocks": [],
+        }
+
+    return await _run_with_garmin(db, user_id, _work)
+
+
+async def update_garmin_workout(
+    db: AsyncSession, user_id: int, garmin_workout_id: int, draft: GarminWorkoutDraftIn
+) -> dict[str, Any]:
+    payload = build_garmin_workout_payload(draft)
+
+    def _work(api: Garmin) -> dict[str, Any]:
+        updated = api.update_workout(garmin_workout_id, payload) or {}
+        if isinstance(updated, dict) and updated.get("workoutId"):
+            parsed = parse_garmin_workout(updated)
+            parsed["builder_draft"] = raw_garmin_to_builder_draft(updated)
+            return parsed
+        # Fallback: re-fetch to return canonical state
+        raw = api.get_workout_by_id(garmin_workout_id)
+        parsed = parse_garmin_workout(raw)
+        parsed["builder_draft"] = raw_garmin_to_builder_draft(raw)
+        return parsed
+
+    return await _run_with_garmin(db, user_id, _work)
+
+
+async def delete_garmin_workout(
+    db: AsyncSession, user_id: int, garmin_workout_id: int
+) -> None:
+    def _work(api: Garmin) -> None:
+        api.delete_workout(garmin_workout_id)
+
+    await _run_with_garmin(db, user_id, _work)
 
 
 async def fetch_garmin_calendar(

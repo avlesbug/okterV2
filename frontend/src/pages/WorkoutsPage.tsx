@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Dumbbell,
   Loader2,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
 import {
   api,
   type CalendarItem,
+  type GarminWorkoutDraft,
   type GarminWorkoutSummary,
   type LocalTemplate,
   type TemplateBlock,
@@ -24,6 +26,7 @@ import {
   type WorkoutSchedule,
 } from '../api/client';
 import { ExercisePickerModal } from '../components/ExercisePickerModal';
+import { GarminWorkoutBuilderModal } from '../components/GarminWorkoutBuilderModal';
 import { ScheduleWorkoutModal, type SchedulableTarget } from '../components/ScheduleWorkoutModal';
 import { clearHomeDashboardCache } from './HomePage';
 
@@ -83,11 +86,16 @@ export function WorkoutsPage({ onStartSession }: Props) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [starting, setStarting] = useState(false);
 
-  // New template modal
+  // New local template modal
   const [creatingTemplate, setCreatingTemplate] = useState(false);
   const [tplName, setTplName] = useState('');
   const [tplBlocks, setTplBlocks] = useState<TemplateBlock[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+
+  // Garmin Connect workout builder modal (create & edit)
+  const [garminBuilderOpen, setGarminBuilderOpen] = useState(false);
+  const [garminBuilderDraft, setGarminBuilderDraft] = useState<GarminWorkoutDraft | null>(null);
+  const [deletingGarmin, setDeletingGarmin] = useState(false);
 
   async function loadWorkouts() {
     setLoading(true);
@@ -227,10 +235,17 @@ export function WorkoutsPage({ onStartSession }: Props) {
           </button>
           <button
             type="button"
-            onClick={() => setCreatingTemplate(true)}
+            onClick={() => {
+              if (tab === 'templates') {
+                setCreatingTemplate(true);
+              } else {
+                setGarminBuilderDraft(null);
+                setGarminBuilderOpen(true);
+              }
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-semibold"
           >
-            <Plus className="w-4 h-4" /> New Routine
+            <Plus className="w-4 h-4" /> {tab === 'templates' ? 'New Routine' : 'New Workout'}
           </button>
         </div>
       </div>
@@ -614,18 +629,66 @@ export function WorkoutsPage({ onStartSession }: Props) {
       {(detailLoading || detail) && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm">
           <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-zinc-900 border border-zinc-800 max-h-[85vh] flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800">
+            <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-zinc-800">
               <h3 className="font-bold text-base text-white truncate">{detail?.name ?? 'Loading workout...'}</h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setDetail(null);
-                  setDetailLoading(false);
-                }}
-                className="p-2 rounded-full text-zinc-400 hover:bg-zinc-800"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                {detail?.garmin_workout_id && detail.builder_draft && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGarminBuilderDraft(detail.builder_draft ?? null);
+                        setDetail(null);
+                        setGarminBuilderOpen(true);
+                      }}
+                      className="p-2 rounded-full text-zinc-400 hover:bg-zinc-800 hover:text-emerald-300"
+                      title="Edit in Garmin Connect"
+                      aria-label="Edit Garmin workout"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingGarmin}
+                      onClick={async () => {
+                        if (!detail.garmin_workout_id) return;
+                        if (!window.confirm(`Delete "${detail.name}" from Garmin Connect?`)) return;
+                        setDeletingGarmin(true);
+                        try {
+                          await api.deleteGarminWorkout(detail.garmin_workout_id);
+                          const deletedName = detail.name;
+                          setDetail(null);
+                          setNotice(`Deleted "${deletedName}" from Garmin Connect.`);
+                          await loadWorkouts();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Could not delete Garmin workout');
+                        } finally {
+                          setDeletingGarmin(false);
+                        }
+                      }}
+                      className="p-2 rounded-full text-zinc-400 hover:bg-zinc-800 hover:text-red-400 disabled:opacity-40"
+                      title="Delete from Garmin Connect"
+                      aria-label="Delete Garmin workout"
+                    >
+                      {deletingGarmin ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetail(null);
+                    setDetailLoading(false);
+                  }}
+                  className="p-2 rounded-full text-zinc-400 hover:bg-zinc-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="overflow-y-auto p-5 space-y-3 flex-1">
@@ -883,6 +946,21 @@ export function WorkoutsPage({ onStartSession }: Props) {
           </div>
         </div>
       )}
+
+      <GarminWorkoutBuilderModal
+        open={garminBuilderOpen}
+        initialDraft={garminBuilderDraft}
+        onClose={() => setGarminBuilderOpen(false)}
+        onSaved={async (saved, isEdit) => {
+          setNotice(
+            isEdit
+              ? `Updated "${saved.name}" in Garmin Connect.`
+              : `Created "${saved.name}" in Garmin Connect.`,
+          );
+          setTab('garmin');
+          await loadWorkouts();
+        }}
+      />
 
       <ScheduleWorkoutModal
         open={scheduleModalOpen}

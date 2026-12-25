@@ -14,6 +14,13 @@ from app.db.models import WorkoutSchedule
 from app.db.session import init_db, reset_engine
 from app.garmin.fit_builder import FitSetInput, build_strength_fit_file
 from app.garmin.parser import parse_garmin_workout
+from app.garmin.workout_builder import (
+    GarminBuilderBlockIn,
+    GarminBuilderStepIn,
+    GarminWorkoutDraftIn,
+    build_garmin_workout_payload,
+    raw_garmin_to_builder_draft,
+)
 from app.main import create_app
 from app.schedules.engine import expand_schedule_occurrences
 
@@ -277,6 +284,126 @@ def test_parse_garmin_workout_supersets_and_warmups():
     assert parsed["blocks"][1]["exercises"][1]["garmin_category"] == "LATERAL_RAISE"
     assert parsed["blocks"][1]["exercises"][1]["garmin_exercise_name"] == ""
     assert parsed["blocks"][1]["exercises"][1]["display_name"] == "Lateral Raise"
+
+
+def test_garmin_workout_builder_round_trip():
+    # 1. Strength workout with warmup, weighted superset, rest, and notes
+    strength_draft = GarminWorkoutDraftIn(
+        name="Push Day",
+        description="Heavy upper push",
+        sport_type="strength_training",
+        blocks=[
+            GarminBuilderBlockIn(
+                kind="step",
+                iterations=1,
+                steps=[
+                    GarminBuilderStepIn(
+                        kind="warmup",
+                        duration_type="lap_button",
+                        category="BENCH_PRESS",
+                        exercise_name="BARBELL_BENCH_PRESS",
+                        display_name="Barbell Bench Press",
+                    )
+                ],
+            ),
+            GarminBuilderBlockIn(
+                kind="repeat",
+                iterations=3,
+                steps=[
+                    GarminBuilderStepIn(
+                        kind="interval",
+                        duration_type="reps",
+                        duration_value=8,
+                        category="BENCH_PRESS",
+                        exercise_name="INCLINE_BARBELL_BENCH_PRESS",
+                        weight_kg=75.5,
+                        notes="2s eccentric",
+                    ),
+                    GarminBuilderStepIn(
+                        kind="interval",
+                        duration_type="reps",
+                        duration_value=12,
+                        category="LATERAL_RAISE",
+                        exercise_name="",
+                        weight_kg=10.0,
+                    ),
+                    GarminBuilderStepIn(kind="rest", duration_type="time", duration_value=90),
+                ],
+            ),
+        ],
+    )
+    payload = build_garmin_workout_payload(strength_draft)
+    assert payload["workoutName"] == "Push Day"
+    assert payload["sportType"]["sportTypeKey"] == "strength_training"
+    seg_steps = payload["workoutSegments"][0]["workoutSteps"]
+    assert len(seg_steps) == 2
+    assert seg_steps[1]["type"] == "RepeatGroupDTO"
+    assert seg_steps[1]["numberOfIterations"] == 3
+    # Weight MUST be stored in kg (75.5, not 75500!) matching Garmin workout-service
+    incline_step = seg_steps[1]["workoutSteps"][0]
+    assert incline_step["weightValue"] == 75.5
+    assert incline_step["weightUnit"]["unitKey"] == "kilogram"
+    assert incline_step["description"] == "2s eccentric"
+
+    # Round-trip back into editor draft & parser
+    parsed = parse_garmin_workout(payload)
+    assert len(parsed["blocks"]) == 2
+    assert parsed["blocks"][1]["label"] == "Superset"
+    assert parsed["blocks"][1]["exercises"][0]["target_weight_kg"] == 75.5
+    rt = raw_garmin_to_builder_draft(payload)
+    assert rt["blocks"][1]["iterations"] == 3
+    assert rt["blocks"][1]["steps"][0]["weight_kg"] == 75.5
+    assert rt["blocks"][1]["steps"][0]["notes"] == "2s eccentric"
+
+    # 2. Running workout with pace range, HR zone, skip_last_rest, distance
+    run_draft = GarminWorkoutDraftIn(
+        name="4x1km Threshold",
+        sport_type="running",
+        blocks=[
+            GarminBuilderBlockIn(
+                kind="step",
+                iterations=1,
+                steps=[
+                    GarminBuilderStepIn(
+                        kind="warmup",
+                        duration_type="time",
+                        duration_value=600,
+                        target_type="hr_zone",
+                        target_zone=2,
+                    )
+                ],
+            ),
+            GarminBuilderBlockIn(
+                kind="repeat",
+                iterations=4,
+                skip_last_rest=True,
+                steps=[
+                    GarminBuilderStepIn(
+                        kind="interval",
+                        duration_type="distance",
+                        duration_value=1000,
+                        target_type="pace",
+                        target_low=240,  # 4:00 /km
+                        target_high=255,  # 4:15 /km
+                    ),
+                    GarminBuilderStepIn(kind="recovery", duration_type="time", duration_value=120),
+                ],
+            ),
+        ],
+    )
+    run_payload = build_garmin_workout_payload(run_draft)
+    run_steps = run_payload["workoutSegments"][0]["workoutSteps"]
+    assert run_steps[0]["zoneNumber"] == 2
+    assert run_steps[1]["skipLastRestStep"] is True
+    interval_dto = run_steps[1]["workoutSteps"][0]
+    assert interval_dto["targetType"]["workoutTargetTypeKey"] == "pace.zone"
+    assert round(interval_dto["targetValueOne"], 3) == round(1000 / 240, 3)
+    assert round(interval_dto["targetValueTwo"], 3) == round(1000 / 255, 3)
+    rt_run = raw_garmin_to_builder_draft(run_payload)
+    assert rt_run["blocks"][1]["skip_last_rest"] is True
+    assert rt_run["blocks"][1]["steps"][0]["target_type"] == "pace"
+    assert rt_run["blocks"][1]["steps"][0]["target_low"] == 240.0
+    assert rt_run["blocks"][1]["steps"][0]["target_high"] == 255.0
 
 
 def test_fit_builder_handles_category_only_and_bodyweight(tmp_path: Path):
