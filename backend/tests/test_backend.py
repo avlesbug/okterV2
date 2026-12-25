@@ -701,7 +701,16 @@ async def test_invite_auth_and_progressive_overload_flow(client: AsyncClient):
     assert run_goal.json()["target_time_sec"] == 1200
 
     dash_goals = (await client.get("/api/dashboard")).json()["goals"]
-    assert len(dash_goals) == 2
+    assert [g["id"] for g in dash_goals] == [lg["id"], run_goal.json()["id"]]
+
+    # Reorder PR goals and confirm new order persists
+    reord = await client.put(
+        "/api/goals/reorder",
+        json={"goal_ids": [run_goal.json()["id"], lg["id"]]},
+    )
+    assert reord.status_code == 200
+    dash_goals_reordered = (await client.get("/api/dashboard")).json()["goals"]
+    assert [g["id"] for g in dash_goals_reordered] == [run_goal.json()["id"], lg["id"]]
 
     assert (await client.delete(f"/api/goals/{lg['id']}")).status_code == 200
     assert (await client.delete(f"/api/goals/{run_goal.json()['id']}")).status_code == 200

@@ -98,6 +98,8 @@ def _apply_lightweight_migrations(sync_conn) -> None:
         cols = {c["name"] for c in insp.get_columns("personal_goals")}
         if "target_reps" not in cols:
             sync_conn.execute(text("ALTER TABLE personal_goals ADD COLUMN target_reps INTEGER"))
+        if "sort_order" not in cols:
+            sync_conn.execute(text("ALTER TABLE personal_goals ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"))
 
     if insp.has_table("session_sets"):
         cols = {c["name"] for c in insp.get_columns("session_sets")}

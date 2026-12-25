@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import asc, desc, select
+from sqlalchemy import asc, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user
@@ -55,6 +55,10 @@ class GoalUpdateIn(BaseModel):
     target_time_sec: int | None = Field(default=None, ge=30, le=86400)
 
 
+class GoalReorderIn(BaseModel):
+    goal_ids: list[int] = Field(min_length=1)
+
+
 def _validate_goal_fields(
     body: GoalIn,
 ) -> tuple[str, str | None, str | None, float | None, int | None, int | None, int | None]:
@@ -89,7 +93,7 @@ async def evaluate_user_goals(
     res = await db.execute(
         select(PersonalGoal)
         .where(PersonalGoal.user_id == user_id)
-        .order_by(asc(PersonalGoal.created_at), asc(PersonalGoal.id))
+        .order_by(asc(PersonalGoal.sort_order), asc(PersonalGoal.created_at), asc(PersonalGoal.id))
     )
     goals = list(res.scalars().all())
     if not goals:
@@ -286,6 +290,10 @@ async def create_goal(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     title, cat, ex_name, target_kg, target_reps, pr_type_id, target_sec = _validate_goal_fields(body)
+    max_order_res = await db.execute(
+        select(func.coalesce(func.max(PersonalGoal.sort_order), -1)).where(PersonalGoal.user_id == user.id)
+    )
+    next_order = int(max_order_res.scalar_one()) + 1
     goal = PersonalGoal(
         user_id=user.id,
         goal_type=body.goal_type,
@@ -296,6 +304,7 @@ async def create_goal(
         target_reps=target_reps,
         garmin_pr_type_id=pr_type_id,
         target_time_sec=target_sec,
+        sort_order=next_order,
     )
     db.add(goal)
     await db.commit()
@@ -305,6 +314,30 @@ async def create_goal(
     all_goals = await evaluate_user_goals(db, user.id, garmin_prs)
     created = next((g for g in all_goals if g["id"] == goal.id), None)
     return created or {"id": goal.id}
+
+
+@router.put("/reorder")
+async def reorder_goals(
+    body: GoalReorderIn,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, bool]:
+    res = await db.execute(select(PersonalGoal).where(PersonalGoal.user_id == user.id))
+    user_goals = {g.id: g for g in res.scalars().all()}
+    order_pos = 0
+    seen: set[int] = set()
+    for gid in body.goal_ids:
+        if gid in user_goals and gid not in seen:
+            user_goals[gid].sort_order = order_pos
+            seen.add(gid)
+            order_pos += 1
+    # Keep any goals omitted from the payload stably after the ordered ones
+    for gid, g in sorted(user_goals.items(), key=lambda kv: (kv[1].sort_order, kv[0])):
+        if gid not in seen:
+            g.sort_order = order_pos
+            order_pos += 1
+    await db.commit()
+    return {"ok": True}
 
 
 @router.put("/{goal_id}")

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Calendar,
   ChevronRight,
   Clock,
   Dumbbell,
+  GripVertical,
   Link2,
   Pencil,
   Play,
@@ -92,6 +93,117 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
   const [savingGoal, setSavingGoal] = useState(false);
   const [prGoalModalOpen, setPrGoalModalOpen] = useState(false);
   const [editingPrGoal, setEditingPrGoal] = useState<PersonalGoal | null>(null);
+
+  // Real-time animated drag-and-drop state for reordering PR goals
+  const goalRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const [goalDrag, setGoalDrag] = useState<{
+    fromIdx: number;
+    toIdx: number;
+    deltaY: number;
+    settling: boolean;
+    itemHeight: number;
+    itemTops: number[];
+    itemHeights: number[];
+    pointerId: number;
+    startY: number;
+  } | null>(null);
+  const goalDragRef = useRef(goalDrag);
+  goalDragRef.current = goalDrag;
+
+  function startGoalDrag(e: React.PointerEvent, fromIdx: number) {
+    const goals = data?.goals ?? [];
+    if (goals.length < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const itemTops: number[] = [];
+    const itemHeights: number[] = [];
+    goals.forEach((g) => {
+      const rect = goalRowRefs.current.get(g.id)?.getBoundingClientRect();
+      itemTops.push(rect ? rect.top : 0);
+      itemHeights.push(rect ? rect.height : 112);
+    });
+    const gap = itemTops.length >= 2 ? Math.max(0, itemTops[1] - (itemTops[0] + itemHeights[0])) : 10;
+    const itemHeight = (itemHeights[fromIdx] ?? 112) + gap;
+
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate(10);
+    }
+
+    setGoalDrag({
+      fromIdx,
+      toIdx: fromIdx,
+      deltaY: 0,
+      settling: false,
+      itemHeight,
+      itemTops,
+      itemHeights,
+      pointerId: e.pointerId,
+      startY: e.clientY,
+    });
+  }
+
+  function moveGoalDrag(e: React.PointerEvent) {
+    const cur = goalDragRef.current;
+    if (!cur || cur.settling || e.pointerId !== cur.pointerId) return;
+    e.preventDefault();
+    const deltaY = e.clientY - cur.startY;
+    const draggedMid = cur.itemTops[cur.fromIdx] + cur.itemHeights[cur.fromIdx] / 2 + deltaY;
+
+    let nextIdx = cur.fromIdx;
+    if (deltaY > 0) {
+      for (let i = cur.fromIdx + 1; i < cur.itemTops.length; i++) {
+        const mid = cur.itemTops[i] + cur.itemHeights[i] / 2;
+        if (draggedMid > mid) nextIdx = i;
+      }
+    } else if (deltaY < 0) {
+      for (let i = cur.fromIdx - 1; i >= 0; i--) {
+        const mid = cur.itemTops[i] + cur.itemHeights[i] / 2;
+        if (draggedMid < mid) nextIdx = i;
+      }
+    }
+
+    if (nextIdx !== cur.toIdx && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate(8);
+    }
+
+    setGoalDrag({ ...cur, deltaY, toIdx: nextIdx });
+  }
+
+  function endGoalDrag(e: React.PointerEvent) {
+    const cur = goalDragRef.current;
+    if (!cur || cur.settling || e.pointerId !== cur.pointerId) return;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if capture was already released
+    }
+
+    const targetDeltaY =
+      cur.toIdx === cur.fromIdx
+        ? 0
+        : cur.toIdx > cur.fromIdx
+          ? cur.itemTops[cur.toIdx] + cur.itemHeights[cur.toIdx] - (cur.itemTops[cur.fromIdx] + cur.itemHeights[cur.fromIdx])
+          : cur.itemTops[cur.toIdx] - cur.itemTops[cur.fromIdx];
+
+    setGoalDrag({ ...cur, settling: true, deltaY: targetDeltaY });
+
+    const { fromIdx, toIdx } = cur;
+    window.setTimeout(() => {
+      setGoalDrag(null);
+      if (fromIdx === toIdx || !data) return;
+      const nextGoals = [...data.goals];
+      const [moved] = nextGoals.splice(fromIdx, 1);
+      nextGoals.splice(toIdx, 0, moved);
+      const updatedDashboard: DashboardData = { ...data, goals: nextGoals };
+      saveDashboardState(updatedDashboard);
+      api.reorderGoals(nextGoals.map((g) => g.id)).catch(() => {
+        // Reload canonical order if network fails
+        load(false);
+      });
+    }, 165);
+  }
   const [error, setError] = useState<string | null>(null);
 
   function saveDashboardState(next: DashboardData) {
@@ -558,12 +670,25 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
           </button>
         ) : (
           <div className="space-y-2.5">
-            {(data?.goals ?? []).map((g) => {
+            {(data?.goals ?? []).map((g, idx) => {
+              const goalsLen = (data?.goals ?? []).length;
               const isLift = g.goal_type === 'lifting_pr';
               const targetKg = g.target_weight_kg ?? 0;
               const targetReps = Math.max(1, g.target_reps ?? 1);
               const isBodyweightLift = isLift && targetKg <= 0;
               const pctRounded = Math.round(g.progress_pct);
+
+              const isDragged = goalDrag?.fromIdx === idx;
+              let translateY = 0;
+              if (goalDrag) {
+                if (isDragged) {
+                  translateY = goalDrag.deltaY;
+                } else if (goalDrag.fromIdx < goalDrag.toIdx && idx > goalDrag.fromIdx && idx <= goalDrag.toIdx) {
+                  translateY = -goalDrag.itemHeight;
+                } else if (goalDrag.fromIdx > goalDrag.toIdx && idx >= goalDrag.toIdx && idx < goalDrag.fromIdx) {
+                  translateY = goalDrag.itemHeight;
+                }
+              }
 
               let remainingText = '';
               if (g.achieved) {
@@ -590,17 +715,52 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
               }
 
               return (
-                <button
+                <div
                   key={g.id}
-                  type="button"
+                  ref={(el) => {
+                    if (el) goalRowRefs.current.set(g.id, el);
+                    else goalRowRefs.current.delete(g.id);
+                  }}
+                  style={
+                    goalDrag
+                      ? {
+                          transform: `translate3d(0, ${translateY}px, 0) ${isDragged && !goalDrag.settling ? 'scale(1.02)' : ''}`,
+                          transition:
+                            isDragged && !goalDrag.settling
+                              ? 'box-shadow 150ms ease'
+                              : 'transform 185ms cubic-bezier(0.2, 0.9, 0.2, 1), box-shadow 150ms ease',
+                          zIndex: isDragged ? 30 : 1,
+                          position: 'relative',
+                        }
+                      : undefined
+                  }
                   onClick={() => {
+                    if (goalDrag) return;
                     setEditingPrGoal(g);
                     setPrGoalModalOpen(true);
                   }}
-                  className="w-full text-left rounded-3xl bg-zinc-900 hover:bg-zinc-900/80 border border-zinc-800 p-4 space-y-2.5 transition active:scale-[0.99]"
+                  className={`w-full text-left rounded-3xl bg-zinc-900 hover:bg-zinc-900/80 border p-4 space-y-2.5 cursor-pointer select-none ${
+                    isDragged
+                      ? 'border-emerald-500/60 shadow-2xl shadow-black/70'
+                      : 'border-zinc-800 active:scale-[0.99] transition'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
+                      {goalsLen > 1 && (
+                        <div
+                          role="button"
+                          aria-label={`Reorder ${g.title}`}
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => startGoalDrag(e, idx)}
+                          onPointerMove={moveGoalDrag}
+                          onPointerUp={endGoalDrag}
+                          onPointerCancel={endGoalDrag}
+                          className="touch-none cursor-grab active:cursor-grabbing -ml-1.5 py-1.5 px-1 text-zinc-500 hover:text-zinc-300 shrink-0"
+                        >
+                          <GripVertical className="w-4 h-4" />
+                        </div>
+                      )}
                       <div
                         className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
                           isLift
@@ -670,7 +830,7 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
                       style={{ width: `${Math.min(100, Math.max(0, g.progress_pct))}%` }}
                     />
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

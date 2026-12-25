@@ -235,6 +235,7 @@ class PersonalGoal(Base):
     # Running PR fields (Garmin Personal Record typeId: 1=1K, 2=1Mi, 3=5K, 4=10K, 5=HM, 6=Marathon)
     garmin_pr_type_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     target_time_sec: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     user: Mapped[User] = relationship(back_populates="personal_goals")

@@ -440,6 +440,11 @@ export const api = {
     id: number,
     body: { title?: string; target_weight_kg?: number; target_reps?: number; target_time_sec?: number },
   ) => request<PersonalGoal>(`/api/goals/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  reorderGoals: (goalIds: number[]) =>
+    request<{ ok: boolean }>('/api/goals/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ goal_ids: goalIds }),
+    }),
   deleteGoal: (id: number) => request<{ ok: boolean }>(`/api/goals/${id}`, { method: 'DELETE' }),
 
   // Workouts & Calendar
