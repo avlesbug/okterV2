@@ -231,6 +231,7 @@ class PersonalGoal(Base):
     garmin_category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     garmin_exercise_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     target_weight_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target_reps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Running PR fields (Garmin Personal Record typeId: 1=1K, 2=1Mi, 3=5K, 4=10K, 5=HM, 6=Marathon)
     garmin_pr_type_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     target_time_sec: Mapped[int | None] = mapped_column(Integer, nullable=True)

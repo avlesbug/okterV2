@@ -78,7 +78,9 @@ export interface PersonalGoal {
   garmin_category?: string | null;
   garmin_exercise_name?: string | null;
   target_weight_kg?: number | null;
+  target_reps?: number | null;
   current_best_kg?: number | null;
+  current_best_reps?: number | null;
   garmin_pr_type_id?: number | null;
   target_time_sec?: number | null;
   current_best_sec?: number | null;
@@ -430,12 +432,13 @@ export const api = {
     garmin_category?: string;
     garmin_exercise_name?: string;
     target_weight_kg?: number;
+    target_reps?: number;
     garmin_pr_type_id?: number;
     target_time_sec?: number;
   }) => request<PersonalGoal>('/api/goals', { method: 'POST', body: JSON.stringify(body) }),
   updateGoal: (
     id: number,
-    body: { title?: string; target_weight_kg?: number; target_time_sec?: number },
+    body: { title?: string; target_weight_kg?: number; target_reps?: number; target_time_sec?: number },
   ) => request<PersonalGoal>(`/api/goals/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteGoal: (id: number) => request<{ ok: boolean }>(`/api/goals/${id}`, { method: 'DELETE' }),
 

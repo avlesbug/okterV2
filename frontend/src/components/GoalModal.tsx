@@ -46,6 +46,7 @@ export function GoalModal({ open, editingGoal, garminRunningPrs, onClose, onSave
   const [category, setCategory] = useState('SQUAT');
   const [exerciseName, setExerciseName] = useState('BARBELL_BACK_SQUAT');
   const [targetWeightKg, setTargetWeightKg] = useState(150);
+  const [targetReps, setTargetReps] = useState(1);
 
   const [prTypeId, setPrTypeId] = useState(3); // 5K default
   const [targetHours, setTargetHours] = useState(0);
@@ -66,7 +67,8 @@ export function GoalModal({ open, editingGoal, garminRunningPrs, onClose, onSave
       if (editingGoal.goal_type === 'lifting_pr') {
         setCategory(editingGoal.garmin_category || 'SQUAT');
         setExerciseName(editingGoal.garmin_exercise_name || '');
-        setTargetWeightKg(editingGoal.target_weight_kg || 100);
+        setTargetWeightKg(editingGoal.target_weight_kg ?? 0);
+        setTargetReps(editingGoal.target_reps ?? 1);
       } else {
         setPrTypeId(editingGoal.garmin_pr_type_id || 3);
         const sec = editingGoal.target_time_sec || 1200;
@@ -80,6 +82,7 @@ export function GoalModal({ open, editingGoal, garminRunningPrs, onClose, onSave
       setCategory('SQUAT');
       setExerciseName('BARBELL_BACK_SQUAT');
       setTargetWeightKg(150);
+      setTargetReps(1);
       setPrTypeId(3);
       setTargetHours(0);
       setTargetMins(20);
@@ -115,9 +118,15 @@ export function GoalModal({ open, editingGoal, garminRunningPrs, onClose, onSave
     try {
       if (editingGoal) {
         if (editingGoal.goal_type === 'lifting_pr') {
+          if (targetReps < 1) {
+            setError('Target reps must be at least 1');
+            setSaving(false);
+            return;
+          }
           await api.updateGoal(editingGoal.id, {
             title: title.trim() || undefined,
             target_weight_kg: targetWeightKg,
+            target_reps: Math.round(targetReps),
           });
         } else {
           const totalSec = targetHours * 3600 + targetMins * 60 + targetSecs;
@@ -132,8 +141,8 @@ export function GoalModal({ open, editingGoal, garminRunningPrs, onClose, onSave
           });
         }
       } else if (goalType === 'lifting_pr') {
-        if (targetWeightKg <= 0) {
-          setError('Enter a target weight greater than 0 kg');
+        if (targetReps < 1) {
+          setError('Target reps must be at least 1');
           setSaving(false);
           return;
         }
@@ -143,6 +152,7 @@ export function GoalModal({ open, editingGoal, garminRunningPrs, onClose, onSave
           garmin_category: category,
           garmin_exercise_name: exerciseName,
           target_weight_kg: targetWeightKg,
+          target_reps: Math.round(targetReps),
         });
       } else {
         const totalSec = targetHours * 3600 + targetMins * 60 + targetSecs;
@@ -282,29 +292,71 @@ export function GoalModal({ open, editingGoal, garminRunningPrs, onClose, onSave
                 </div>
               )}
 
+              <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3 space-y-1">
+                <div className="text-[11px] uppercase tracking-wider text-zinc-400 font-medium">Label</div>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Squat"
+                  className="w-full bg-transparent text-base font-bold text-white focus:outline-none"
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3 space-y-1">
-                  <div className="text-[11px] uppercase tracking-wider text-zinc-400 font-medium">Label</div>
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Squat"
-                    className="w-full bg-transparent text-base font-bold text-white focus:outline-none"
-                  />
-                </div>
-                <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3 space-y-1">
-                  <div className="text-[11px] uppercase tracking-wider text-zinc-400 font-medium">Target (kg)</div>
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400 font-medium">
+                    Weight (kg)
+                  </div>
                   <NumericInput
                     allowDecimal
-                    min={1}
+                    min={0}
                     max={1000}
                     value={targetWeightKg}
                     onChange={setTargetWeightKg}
                     ariaLabel="Target weight in kg"
                     className="w-full bg-transparent text-2xl font-extrabold text-white tabular-nums focus:outline-none"
                   />
+                  <div className="text-[10px] text-zinc-500">0 = bodyweight</div>
                 </div>
+                <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3 space-y-1">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400 font-medium">Reps</div>
+                  <NumericInput
+                    min={1}
+                    max={500}
+                    value={targetReps}
+                    onChange={(v) => setTargetReps(Math.max(1, Math.round(v)))}
+                    ariaLabel="Target reps"
+                    className="w-full bg-transparent text-2xl font-extrabold text-white tabular-nums focus:outline-none"
+                  />
+                  <div className="text-[10px] text-zinc-500">
+                    {targetReps === 1 ? '1RM / any rep' : `at ${targetReps}+ reps`}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[
+                  { label: '1RM', reps: 1 },
+                  { label: '3 reps', reps: 3 },
+                  { label: '5 reps', reps: 5 },
+                  { label: '8 reps', reps: 8 },
+                  { label: '10 reps', reps: 10 },
+                  { label: '12 reps', reps: 12 },
+                ].map((p) => (
+                  <button
+                    key={p.reps}
+                    type="button"
+                    onClick={() => setTargetReps(p.reps)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                      targetReps === p.reps
+                        ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
               </div>
             </div>
           ) : (

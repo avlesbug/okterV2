@@ -42,27 +42,33 @@ class GoalIn(BaseModel):
     title: str | None = Field(default=None, max_length=160)
     garmin_category: str | None = Field(default=None, max_length=80)
     garmin_exercise_name: str | None = Field(default="", max_length=120)
-    target_weight_kg: float | None = Field(default=None, gt=0, le=1000)
+    target_weight_kg: float | None = Field(default=None, ge=0, le=1000)
+    target_reps: int | None = Field(default=1, ge=1, le=500)
     garmin_pr_type_id: int | None = None
     target_time_sec: int | None = Field(default=None, ge=30, le=86400)
 
 
 class GoalUpdateIn(BaseModel):
     title: str | None = Field(default=None, max_length=160)
-    target_weight_kg: float | None = Field(default=None, gt=0, le=1000)
+    target_weight_kg: float | None = Field(default=None, ge=0, le=1000)
+    target_reps: int | None = Field(default=None, ge=1, le=500)
     target_time_sec: int | None = Field(default=None, ge=30, le=86400)
 
 
-def _validate_goal_fields(body: GoalIn) -> tuple[str, str | None, str | None, float | None, int | None, int | None]:
+def _validate_goal_fields(
+    body: GoalIn,
+) -> tuple[str, str | None, str | None, float | None, int | None, int | None, int | None]:
     if body.goal_type == "lifting_pr":
         cat = (body.garmin_category or "").strip().upper()
         ex_name = (body.garmin_exercise_name or "").strip().upper()
         if not cat:
             raise HTTPException(status_code=400, detail="Please choose an exercise for a lifting PR goal")
-        if not body.target_weight_kg or body.target_weight_kg <= 0:
-            raise HTTPException(status_code=400, detail="Target weight (kg) must be greater than 0")
+        weight_kg = round(float(body.target_weight_kg or 0.0), 2)
+        reps = int(body.target_reps or 1)
+        if weight_kg <= 0 and reps < 1:
+            raise HTTPException(status_code=400, detail="Enter a target weight (kg) or target reps")
         title = (body.title or "").strip() or (ex_name or cat).replace("_", " ").title()
-        return title, cat, ex_name, round(float(body.target_weight_kg), 2), None, None
+        return title, cat, ex_name, weight_kg, reps, None, None
 
     # running_pr
     pr_type_id = body.garmin_pr_type_id
@@ -71,7 +77,7 @@ def _validate_goal_fields(body: GoalIn) -> tuple[str, str | None, str | None, fl
     if not body.target_time_sec or body.target_time_sec <= 0:
         raise HTTPException(status_code=400, detail="Target time must be greater than 0")
     title = (body.title or "").strip() or RUNNING_PR_TYPES[pr_type_id]
-    return title, None, None, None, pr_type_id, int(body.target_time_sec)
+    return title, None, None, None, None, pr_type_id, int(body.target_time_sec)
 
 
 async def evaluate_user_goals(
@@ -90,8 +96,7 @@ async def evaluate_user_goals(
         return []
 
     # Pre-load local completed strength sets only if the user has at least one lifting_pr goal
-    lifting_bests_exact: dict[tuple[str, str], tuple[float, str | None]] = {}
-    lifting_bests_cat: dict[str, tuple[float, str | None]] = {}
+    completed_sets: list[tuple[str, str, float, int | None, str | None]] = []
 
     if any(g.goal_type == "lifting_pr" for g in goals):
         sets_res = await db.execute(
@@ -99,6 +104,7 @@ async def evaluate_user_goals(
                 SessionSet.garmin_category,
                 SessionSet.garmin_exercise_name,
                 SessionSet.actual_weight_kg,
+                SessionSet.actual_reps,
                 WorkoutSession.started_at,
             )
             .join(WorkoutSession, SessionSet.session_id == WorkoutSession.id)
@@ -106,56 +112,78 @@ async def evaluate_user_goals(
                 WorkoutSession.user_id == user_id,
                 WorkoutSession.status == "completed",
                 SessionSet.completed.is_(True),
-                SessionSet.actual_weight_kg.is_not(None),
-                SessionSet.actual_weight_kg > 0,
             )
-            .order_by(desc(SessionSet.actual_weight_kg), desc(WorkoutSession.started_at))
+            .order_by(desc(WorkoutSession.started_at))
         )
-        for cat_raw, ex_raw, weight, started_at in sets_res.all():
+        for cat_raw, ex_raw, weight, reps, started_at in sets_res.all():
             cat = (cat_raw or "").upper()
             ex = (ex_raw or "").upper()
-            w = round(float(weight), 2)
+            w = round(float(weight), 2) if weight is not None else 0.0
+            r = int(reps) if reps is not None else None
             dt_str = started_at.date().isoformat() if started_at else None
-            if (cat, ex) not in lifting_bests_exact:
-                lifting_bests_exact[(cat, ex)] = (w, dt_str)
-            if cat and cat not in lifting_bests_cat:
-                lifting_bests_cat[cat] = (w, dt_str)
+            completed_sets.append((cat, ex, w, r, dt_str))
 
     out: list[dict[str, Any]] = []
     for g in goals:
         if g.goal_type == "lifting_pr":
             cat = (g.garmin_category or "").upper()
             ex = (g.garmin_exercise_name or "").upper()
-            target_kg = float(g.target_weight_kg or 0)
+            target_kg = round(float(g.target_weight_kg or 0), 2)
+            target_reps = max(1, int(g.target_reps or 1))
 
             best_kg: float | None = None
+            best_reps: int | None = None
             pr_date: str | None = None
             source: str | None = None
 
-            if ex:
-                match = lifting_bests_exact.get((cat, ex))
+            matching_sets = [
+                (w, r, dt_str)
+                for c, e, w, r, dt_str in completed_sets
+                if c == cat and (not ex or e == ex)
+            ]
+
+            if target_kg > 0:
+                # Heaviest set with at least target_reps (for 1RM goals, sets with reps>=1 or None qualify)
+                qualifying = [
+                    (w, r, dt_str)
+                    for w, r, dt_str in matching_sets
+                    if w > 0 and ((r is not None and r >= target_reps) or (target_reps == 1 and r is None))
+                ]
+                if qualifying:
+                    qualifying.sort(key=lambda x: (x[0], x[1] or 0, x[2] or ""), reverse=True)
+                    best_kg, best_reps, pr_date = qualifying[0]
+                    source = "okter"
+
+                # For 1RM goals, also check Garmin Connect's official Squat/Deadlift/Bench all-time PR
+                if target_reps == 1:
+                    garmin_pr_id = STRENGTH_GARMIN_PR_MAP.get((cat, ex))
+                    if garmin_pr_id is not None and garmin_pr_id in garmin_prs:
+                        raw_pr = garmin_prs[garmin_pr_id]
+                        garmin_kg = round(float(raw_pr["value"]) / 1000.0, 2)
+                        if garmin_kg > 0 and (best_kg is None or garmin_kg > best_kg):
+                            best_kg = garmin_kg
+                            best_reps = 1
+                            pr_date = (raw_pr.get("date") or "")[:10] or None
+                            source = "garmin_pr"
+
+                progress_pct = 0.0
+                achieved = False
+                if best_kg is not None:
+                    progress_pct = round(min(100.0, (best_kg / target_kg) * 100.0), 1)
+                    achieved = best_kg >= target_kg
             else:
-                match = lifting_bests_cat.get(cat)
+                # Bodyweight / rep-only goal (target_weight_kg == 0)
+                qualifying_reps = [(r, w, dt_str) for w, r, dt_str in matching_sets if r is not None and r > 0]
+                if qualifying_reps:
+                    qualifying_reps.sort(key=lambda x: (x[0], x[1], x[2] or ""), reverse=True)
+                    best_reps, best_kg, pr_date = qualifying_reps[0]
+                    source = "okter"
 
-            if match is not None:
-                best_kg, pr_date = match
-                source = "okter"
-
-            # Also check Garmin Connect's official Squat/Deadlift/Bench all-time PR if applicable
-            garmin_pr_id = STRENGTH_GARMIN_PR_MAP.get((cat, ex))
-            if garmin_pr_id is not None and garmin_pr_id in garmin_prs:
-                raw_pr = garmin_prs[garmin_pr_id]
-                garmin_kg = round(float(raw_pr["value"]) / 1000.0, 2)
-                if garmin_kg > 0 and (best_kg is None or garmin_kg > best_kg):
-                    best_kg = garmin_kg
-                    pr_date = (raw_pr.get("date") or "")[:10] or None
-                    source = "garmin_pr"
-
-            progress_pct = 0.0
-            achieved = False
-            if best_kg is not None and target_kg > 0:
-                progress_pct = round(min(100.0, (best_kg / target_kg) * 100.0), 1)
-                achieved = best_kg >= target_kg
+                progress_pct = 0.0
+                achieved = False
+                if best_reps is not None:
+                    progress_pct = round(min(100.0, (best_reps / target_reps) * 100.0), 1)
+                    achieved = best_reps >= target_reps
 
             out.append(
                 {
@@ -165,7 +193,9 @@ async def evaluate_user_goals(
                     "garmin_category": g.garmin_category,
                     "garmin_exercise_name": g.garmin_exercise_name,
                     "target_weight_kg": target_kg,
+                    "target_reps": target_reps,
                     "current_best_kg": best_kg,
+                    "current_best_reps": best_reps,
                     "garmin_pr_type_id": None,
                     "target_time_sec": None,
                     "current_best_sec": None,
@@ -205,7 +235,9 @@ async def evaluate_user_goals(
                     "garmin_category": None,
                     "garmin_exercise_name": None,
                     "target_weight_kg": None,
+                    "target_reps": None,
                     "current_best_kg": None,
+                    "current_best_reps": None,
                     "garmin_pr_type_id": pr_type_id,
                     "target_time_sec": target_sec,
                     "current_best_sec": best_sec,
@@ -253,7 +285,7 @@ async def create_goal(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    title, cat, ex_name, target_kg, pr_type_id, target_sec = _validate_goal_fields(body)
+    title, cat, ex_name, target_kg, target_reps, pr_type_id, target_sec = _validate_goal_fields(body)
     goal = PersonalGoal(
         user_id=user.id,
         goal_type=body.goal_type,
@@ -261,6 +293,7 @@ async def create_goal(
         garmin_category=cat,
         garmin_exercise_name=ex_name,
         target_weight_kg=target_kg,
+        target_reps=target_reps,
         garmin_pr_type_id=pr_type_id,
         target_time_sec=target_sec,
     )
@@ -290,8 +323,11 @@ async def update_goal(
 
     if body.title is not None and body.title.strip():
         goal.title = body.title.strip()
-    if goal.goal_type == "lifting_pr" and body.target_weight_kg is not None:
-        goal.target_weight_kg = round(float(body.target_weight_kg), 2)
+    if goal.goal_type == "lifting_pr":
+        if body.target_weight_kg is not None:
+            goal.target_weight_kg = round(float(body.target_weight_kg), 2)
+        if body.target_reps is not None:
+            goal.target_reps = int(body.target_reps)
     if goal.goal_type == "running_pr" and body.target_time_sec is not None:
         goal.target_time_sec = int(body.target_time_sec)
 

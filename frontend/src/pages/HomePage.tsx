@@ -560,17 +560,27 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
           <div className="space-y-2.5">
             {(data?.goals ?? []).map((g) => {
               const isLift = g.goal_type === 'lifting_pr';
+              const targetKg = g.target_weight_kg ?? 0;
+              const targetReps = Math.max(1, g.target_reps ?? 1);
+              const isBodyweightLift = isLift && targetKg <= 0;
               const pctRounded = Math.round(g.progress_pct);
 
               let remainingText = '';
               if (g.achieved) {
                 remainingText = 'Goal achieved!';
-              } else if (isLift) {
-                if (g.current_best_kg !== null && g.current_best_kg !== undefined && g.target_weight_kg) {
-                  const diff = Number(Math.max(0, g.target_weight_kg - g.current_best_kg).toFixed(1));
-                  remainingText = `${diff} kg to go`;
+              } else if (isBodyweightLift) {
+                if (g.current_best_reps !== null && g.current_best_reps !== undefined) {
+                  const diffReps = Math.max(0, targetReps - g.current_best_reps);
+                  remainingText = `${diffReps} ${diffReps === 1 ? 'rep' : 'reps'} to go`;
                 } else {
                   remainingText = 'No PR logged yet';
+                }
+              } else if (isLift) {
+                if (g.current_best_kg !== null && g.current_best_kg !== undefined && targetKg > 0) {
+                  const diff = Number(Math.max(0, targetKg - g.current_best_kg).toFixed(1));
+                  remainingText = targetReps > 1 ? `${diff} kg to go (${targetReps}+ reps)` : `${diff} kg to go`;
+                } else {
+                  remainingText = targetReps > 1 ? `No ${targetReps}+ rep PR logged yet` : 'No PR logged yet';
                 }
               } else if (g.current_best_sec && g.target_time_sec) {
                 const diffSec = Math.max(0, g.current_best_sec - g.target_time_sec);
@@ -622,14 +632,25 @@ export function HomePage({ onStartSession, onResumeSession, onGoToWorkouts, onGo
                   <div className="flex items-baseline justify-between gap-2 tabular-nums">
                     <div className="flex items-baseline gap-1.5">
                       <span className="text-2xl font-extrabold text-white">
-                        {isLift
-                          ? g.current_best_kg !== null && g.current_best_kg !== undefined
-                            ? `${g.current_best_kg} kg`
+                        {isBodyweightLift
+                          ? g.current_best_reps !== null && g.current_best_reps !== undefined
+                            ? `${g.current_best_reps} reps`
                             : '—'
-                          : formatRaceTime(g.current_best_sec)}
+                          : isLift
+                            ? g.current_best_kg !== null && g.current_best_kg !== undefined
+                              ? `${g.current_best_kg} kg`
+                              : '—'
+                            : formatRaceTime(g.current_best_sec)}
                       </span>
                       <span className="text-base font-bold text-zinc-500">
-                        / {isLift ? `${g.target_weight_kg} kg` : formatRaceTime(g.target_time_sec)}
+                        /{' '}
+                        {isBodyweightLift
+                          ? `${targetReps} reps`
+                          : isLift
+                            ? targetReps > 1
+                              ? `${targetKg} kg × ${targetReps}`
+                              : `${targetKg} kg`
+                            : formatRaceTime(g.target_time_sec)}
                       </span>
                     </div>
                     {g.pr_date && (

@@ -671,8 +671,22 @@ async def test_invite_auth_and_progressive_overload_flow(client: AsyncClient):
     assert lift_goal.status_code == 201
     lg = lift_goal.json()
     assert lg["current_best_kg"] == 120.0
+    assert lg["target_reps"] == 1
     assert lg["progress_pct"] == 80.0
     assert lg["achieved"] is False
+
+    # Updating target_reps to 5 still qualifies (logged sets were 5 reps),
+    # while requiring 10 reps does not match the 5-rep sets
+    upd_5 = await client.put(f"/api/goals/{lg['id']}", json={"target_reps": 5})
+    assert upd_5.status_code == 200
+    assert upd_5.json()["target_reps"] == 5
+    assert upd_5.json()["current_best_kg"] == 120.0
+
+    upd_10 = await client.put(f"/api/goals/{lg['id']}", json={"target_reps": 10})
+    assert upd_10.status_code == 200
+    assert upd_10.json()["target_reps"] == 10
+    assert upd_10.json()["current_best_kg"] is None
+    assert upd_10.json()["progress_pct"] == 0.0
 
     run_goal = await client.post(
         "/api/goals",
